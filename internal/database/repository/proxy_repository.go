@@ -140,6 +140,41 @@ func (r *proxyRepository) GetByPort(ctx context.Context, port int) (*Proxy, erro
 	return &proxy, nil
 }
 
+// GetByNodeAndPort retrieves a conflicting proxy on the same node and port.
+func (r *proxyRepository) GetByNodeAndPort(ctx context.Context, nodeID *int64, port int, excludeID int64) (*Proxy, error) {
+	query := r.validProxyQuery(ctx).Where("proxies.port = ?", port)
+	if nodeID != nil && *nodeID > 0 {
+		query = query.Where("proxies.node_id = ?", *nodeID)
+	} else {
+		query = query.Where("proxies.node_id IS NULL")
+	}
+	if excludeID > 0 {
+		query = query.Where("proxies.id <> ?", excludeID)
+	}
+
+	var proxy Proxy
+	result := query.First(&proxy)
+	if result.Error != nil {
+		if result.Error == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, errors.NewDatabaseError("failed to get proxy by node and port", result.Error)
+	}
+	return &proxy, nil
+}
+
+// ListUsedPortsByNode returns all ports currently occupied by proxies on a given node.
+func (r *proxyRepository) ListUsedPortsByNode(ctx context.Context, nodeID int64) ([]int, error) {
+	var ports []int
+	result := r.validProxyQuery(ctx).
+		Where("proxies.node_id = ?", nodeID).
+		Pluck("proxies.port", &ports)
+	if result.Error != nil {
+		return nil, errors.NewDatabaseError("failed to list used ports by node", result.Error)
+	}
+	return ports, nil
+}
+
 // EnableByUserID enables all proxies for a user.
 func (r *proxyRepository) EnableByUserID(ctx context.Context, userID int64) error {
 	result := r.getDB(ctx).Model(&Proxy{}).Where("user_id = ?", userID).Update("enabled", true)

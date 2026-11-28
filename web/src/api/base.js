@@ -17,6 +17,7 @@ const ERROR_MESSAGES = {
   CONFLICT: '资源冲突，请检查数据',
   RATE_LIMIT_EXCEEDED: '请求过于频繁，请稍后再试',
   INTERNAL_ERROR: '服务器内部错误',
+  BAD_GATEWAY: '目标节点或上游服务连接失败，请检查 SSH 配置或服务状态',
   DATABASE_ERROR: '数据库操作失败',
   CACHE_ERROR: '缓存服务异常',
   XRAY_ERROR: 'Xray 服务异常',
@@ -39,7 +40,7 @@ const STATUS_TO_ERROR_CODE = {
   409: 'CONFLICT',
   429: 'RATE_LIMIT_EXCEEDED',
   500: 'INTERNAL_ERROR',
-  502: 'INTERNAL_ERROR',
+  502: 'BAD_GATEWAY',
   503: 'INTERNAL_ERROR',
   504: 'TIMEOUT_ERROR'
 }

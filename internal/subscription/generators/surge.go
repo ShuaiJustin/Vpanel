@@ -71,21 +71,29 @@ func (g *SurgeGenerator) SupportsProtocol(protocol string) bool {
 	}
 }
 
+func sanitizeSurgeValue(v string) string {
+	r := strings.NewReplacer(",", " ", "\r", "", "\n", "")
+	return strings.TrimSpace(r.Replace(v))
+}
+
 // generateVMessLine generates a Surge VMess proxy line.
 func (g *SurgeGenerator) generateVMessLine(info *ProxyInfo) (string, error) {
 	uuid := GetSettingString(info.Settings, "uuid", "")
 
 	// Basic format: name = vmess, server, port, username=uuid
 	parts := []string{
-		fmt.Sprintf("%s = vmess", info.Name),
+		fmt.Sprintf("%s = vmess", sanitizeSurgeValue(info.Name)),
 		info.Server,
 		fmt.Sprintf("%d", info.Port),
 		fmt.Sprintf("username=%s", uuid),
 	}
 
-	// Encryption method
+	// Encryption method & AEAD (required by modern Xray alterId=0)
 	cipher := proxylib.ResolveVMessCipher(info.Settings)
 	parts = append(parts, fmt.Sprintf("encrypt-method=%s", cipher))
+	if GetSettingInt(info.Settings, "alterId", 0) == 0 {
+		parts = append(parts, "vmess-aead=true")
+	}
 
 	// TLS settings
 	if proxylib.HasTLSSettings(info.Settings) {
@@ -119,10 +127,10 @@ func (g *SurgeGenerator) generateTrojanLine(info *ProxyInfo) (string, error) {
 
 	// Basic format: name = trojan, server, port, password=xxx
 	parts := []string{
-		fmt.Sprintf("%s = trojan", info.Name),
+		fmt.Sprintf("%s = trojan", sanitizeSurgeValue(info.Name)),
 		info.Server,
 		fmt.Sprintf("%d", info.Port),
-		fmt.Sprintf("password=%s", password),
+		fmt.Sprintf("password=%s", sanitizeSurgeValue(password)),
 	}
 
 	// SNI
@@ -145,11 +153,11 @@ func (g *SurgeGenerator) generateShadowsocksLine(info *ProxyInfo) (string, error
 
 	// Basic format: name = ss, server, port, encrypt-method=xxx, password=xxx
 	parts := []string{
-		fmt.Sprintf("%s = ss", info.Name),
+		fmt.Sprintf("%s = ss", sanitizeSurgeValue(info.Name)),
 		info.Server,
 		fmt.Sprintf("%d", info.Port),
 		fmt.Sprintf("encrypt-method=%s", method),
-		fmt.Sprintf("password=%s", password),
+		fmt.Sprintf("password=%s", sanitizeSurgeValue(password)),
 	}
 
 	// UDP relay

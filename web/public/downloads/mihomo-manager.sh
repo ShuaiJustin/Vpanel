@@ -26,6 +26,8 @@ GITHUB_PROXY_LIST="${GITHUB_PROXY_LIST:-https://gh.llkk.cc/ https://ghfast.top/ 
 GEODATA_MMDB_URLS="${GEODATA_MMDB_URLS:-https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb}"
 DASHBOARD_URL="${DASHBOARD_URL:-https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip}"
 SUBSCRIPTION_FILE="$CONFIG_DIR/subscription.url"
+SCRIPT_UPDATE_URL_FILE="$CONFIG_DIR/script-update.url"
+SCRIPT_UPDATE_URL="${SCRIPT_UPDATE_URL:-}"
 BACKUP_DIR="$CONFIG_DIR/backups"
 DASHBOARD_DIR="$CONFIG_DIR/ui"
 DASHBOARD_SECRET_FILE="$CONFIG_DIR/dashboard.secret"
@@ -50,7 +52,7 @@ CONFIG_TEST_TIMEOUT="${CONFIG_TEST_TIMEOUT:-30}"
 VERIFY_CONNECT_TIMEOUT="${VERIFY_CONNECT_TIMEOUT:-8}"
 VERIFY_MAX_TIME="${VERIFY_MAX_TIME:-20}"
 VERIFY_URLS="${VERIFY_URLS:-https://www.google.com/generate_204 https://www.gstatic.com/generate_204 https://cp.cloudflare.com/generate_204}"
-SCRIPT_VERSION="${SCRIPT_VERSION:-2026.07.19}"
+SCRIPT_VERSION="${SCRIPT_VERSION:-2026.11.27}"
 
 print_info() { echo -e "${BLUE}[INFO]${NC} $*"; }
 print_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
@@ -721,9 +723,9 @@ show_config_summary() {
     local config_file="${1:-$CONFIG_DIR/config.yaml}"
     local proxy_count provider_count group_count rule_count
     [ -f "$config_file" ] || return 0
-    proxy_count=$(count_config_section_items "$config_file" "proxies" "^[[:space:]]*-[[:space:]]+name:")
+    proxy_count=$(count_config_section_items "$config_file" "proxies" "^[[:space:]]*(-[[:space:]]+)?name:[[:space:]]|^[[:space:]]*-[[:space:]]*\{[^}]*name:")
     provider_count=$(count_config_section_items "$config_file" "proxy-providers" "^[[:space:]][[:space:]][^[:space:]#][^:]*:")
-    group_count=$(count_config_section_items "$config_file" "proxy-groups" "^[[:space:]]*-[[:space:]]+name:")
+    group_count=$(count_config_section_items "$config_file" "proxy-groups" "^[[:space:]]*(-[[:space:]]+)?name:[[:space:]]|^[[:space:]]*-[[:space:]]*\{[^}]*name:")
     rule_count=$(count_config_section_items "$config_file" "rules" "^[[:space:]]*-")
     print_info "配置摘要: 代理节点 ${proxy_count} 个，代理提供器 ${provider_count} 个，代理组 ${group_count} 个，规则 ${rule_count} 条"
     if [ "$proxy_count" -eq 0 ] && [ "$provider_count" -eq 0 ]; then
@@ -1160,28 +1162,169 @@ switch_proxy_node() {
 try_proxy_access() {
     local proxy_url="$1"
     local url
-    local http_code
+    local curl_out http_code time_total err_msg ms
+    local err_file
+
+    err_file=$(mktemp /tmp/mihomo-verify-err.XXXXXX)
+    trap 'rm -f "${err_file:-}"' RETURN
 
     for url in $VERIFY_URLS; do
-        print_info "通过 $proxy_url 访问: $url"
-        http_code=$(curl_without_proxy -sS -o /dev/null -w '%{http_code}' \
+        curl_out=$(curl_without_proxy -sS -o /dev/null -w '%{http_code} %{time_total}' \
             -x "$proxy_url" \
             --connect-timeout "$VERIFY_CONNECT_TIMEOUT" \
             --max-time "$VERIFY_MAX_TIME" \
-            "$url" 2>/dev/null || true)
+            "$url" 2>"$err_file" || true)
+        http_code="${curl_out%% *}"
+        time_total="${curl_out#* }"
+        ms=$(awk -v t="${time_total:-0}" 'BEGIN { printf "%.0f", (t + 0) * 1000 }' 2>/dev/null || echo "0")
 
         case "$http_code" in
             200|204|301|302|307|308)
-                print_success "经 Mihomo 访问正常: $url HTTP $http_code"
+                print_success "连通正常: $url (HTTP $http_code, ${ms}ms)"
                 return 0
                 ;;
             *)
-                print_info "该探测地址暂未返回有效响应，继续尝试下一个: $url HTTP ${http_code:-000}"
+                err_msg=$(tr '\n' ' ' < "$err_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+                print_warning "探测失败: $url (HTTP ${http_code:-000}, ${ms}ms${err_msg:+, $err_msg})"
                 ;;
         esac
     done
 
     return 1
+}
+
+probe_ip_via_proxy() {
+    local proxy_url="$1"
+    local ip_flag="$2"
+    local url ip
+    local urls="https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com"
+    if [ "$ip_flag" = "-6" ]; then
+        urls="https://api6.ipify.org https://ifconfig.me/ip https://icanhazip.com"
+    fi
+    for url in $urls; do
+        ip=$(curl_without_proxy -fsS "$ip_flag" \
+            -x "$proxy_url" \
+            --connect-timeout 5 \
+            --max-time 8 \
+            "$url" 2>/dev/null | tr -d '[:space:]' || true)
+        if [ -n "$ip" ]; then
+            echo "$ip"
+            return 0
+        fi
+    done
+    return 1
+}
+
+probe_direct_ipv4() {
+    local url ip
+    for url in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
+        ip=$(curl_without_proxy -fsS -4 \
+            --connect-timeout 4 \
+            --max-time 6 \
+            "$url" 2>/dev/null | tr -d '[:space:]' || true)
+        if [ -n "$ip" ]; then
+            echo "$ip"
+            return 0
+        fi
+    done
+    return 1
+}
+
+show_verify_active_proxies() {
+    local version_json proxies_json
+    version_json=$(controller_api_request GET "/version" 2>/dev/null || true)
+    if [ -n "$version_json" ]; then
+        local core_ver
+        core_ver=$(printf '%s' "$version_json" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+        if [ -n "$core_ver" ]; then
+            print_info "Mihomo 核心版本: $core_ver"
+        fi
+    fi
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        return 0
+    fi
+
+    proxies_json=$(mktemp /tmp/mihomo-verify-proxies.XXXXXX)
+    if controller_api_request GET "/proxies" >"$proxies_json" 2>/dev/null; then
+        local group_lines group_name chain leaf_node leaf_type direct_only=1 has_group=0
+        group_lines=$(python3 - "$proxies_json" <<'PY'
+import json, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    proxies = (json.load(fh) or {}).get("proxies") or {}
+
+for name, info in proxies.items():
+    if not isinstance(info, dict) or info.get("type") != "Selector":
+        continue
+    if not (info.get("all") or []):
+        continue
+    chain = []
+    cur = info.get("now", "")
+    seen = {name}
+    leaf_type = ""
+    while cur and cur not in seen:
+        seen.add(cur)
+        chain.append(cur)
+        node = proxies.get(cur)
+        if not isinstance(node, dict):
+            break
+        leaf_type = node.get("type", "")
+        nxt = node.get("now", "")
+        if nxt and nxt != cur:
+            cur = nxt
+        else:
+            break
+    leaf = chain[-1] if chain else ""
+    print(f"{name}\t{' -> '.join(chain)}\t{leaf}\t{leaf_type}")
+PY
+        ) || true
+        while IFS=$'\t' read -r group_name chain leaf_node leaf_type; do
+            [ -n "$group_name" ] || continue
+            has_group=1
+            print_info "策略组 [$group_name]: ${chain:-未选择}${leaf_type:+ ($leaf_type)}"
+            if [ "$leaf_node" != "DIRECT" ] && [ "$leaf_node" != "REJECT" ] && [ -n "$leaf_node" ]; then
+                direct_only=0
+                local encoded_leaf delay_json delay_ms
+                encoded_leaf=$(url_encode_component "$leaf_node" 2>/dev/null || true)
+                if [ -n "$encoded_leaf" ]; then
+                    delay_json=$(controller_api_request GET "/proxies/${encoded_leaf}/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" 2>/dev/null || true)
+                    delay_ms=$(printf '%s' "$delay_json" | sed -n 's/.*"delay"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+                    if [ -n "$delay_ms" ] && [ "$delay_ms" -gt 0 ]; then
+                        print_success "  └─ 节点 [$leaf_node] 延迟测试通过: ${delay_ms}ms"
+                    else
+                        print_warning "  └─ 节点 [$leaf_node] 延迟测试失败/超时（该节点可能不可达或握手失败）"
+                    fi
+                fi
+            fi
+        done <<< "$group_lines"
+        if [ "$has_group" -eq 1 ] && [ "$direct_only" -eq 1 ]; then
+            print_warning "所有策略组最终均落到 DIRECT/REJECT，流量未经过任何代理节点（请检查订阅是否包含可用节点，或用菜单 12 切换节点）"
+        fi
+    fi
+    rm -f "$proxies_json"
+}
+
+configured_proxy_urls() {
+    local mixed_port http_port socks_port found=0
+    mixed_port=$(get_yaml_scalar "mixed-port")
+    http_port=$(get_yaml_scalar "port")
+    socks_port=$(get_yaml_scalar "socks-port")
+    if [ -n "$mixed_port" ] && is_valid_tcp_port "$mixed_port"; then
+        echo "http://127.0.0.1:$mixed_port"
+        found=1
+    fi
+    if [ -n "$http_port" ] && is_valid_tcp_port "$http_port"; then
+        echo "http://127.0.0.1:$http_port"
+        found=1
+    fi
+    if [ -n "$socks_port" ] && is_valid_tcp_port "$socks_port"; then
+        echo "socks5h://127.0.0.1:$socks_port"
+        found=1
+    fi
+    if [ "$found" -eq 0 ]; then
+        echo "http://127.0.0.1:7890"
+    fi
 }
 
 curl_subscription() {
@@ -1345,10 +1488,13 @@ enable_subscription_auto_update() {
         esac
     done
 
-    install -m 0755 "$0" "${AUTO_UPDATE_SCRIPT}.tmp"
+    if ! install -m 0755 "$0" "${AUTO_UPDATE_SCRIPT}.tmp"; then
+        print_error "无法写入 $AUTO_UPDATE_SCRIPT（若提示 Operation not permitted，请检查目录是否被 chattr +i 或宝塔/1Panel/主机安全加固锁定）"
+        exit 1
+    fi
     mv -f "${AUTO_UPDATE_SCRIPT}.tmp" "$AUTO_UPDATE_SCRIPT"
 
-    cat > "$service_file" <<EOF
+    if ! cat > "$service_file" <<EOF
 [Unit]
 Description=Update Mihomo subscription
 Wants=network-online.target
@@ -1357,6 +1503,10 @@ After=network-online.target
 [Service]
 Type=oneshot
 EOF
+    then
+        print_error "无法写入 $service_file（若提示 Operation not permitted，请检查 /etc/systemd/system 是否被系统加固或 chattr +i 锁定）"
+        exit 1
+    fi
     for i in "${!environment_names[@]}"; do
         append_systemd_environment "$service_file" "${environment_names[$i]}" "${environment_values[$i]}"
     done
@@ -1429,21 +1579,23 @@ verify_service() {
     local proxy_port
     local seen_proxies=" "
     local controller_url
+    local active_proxy_url=""
+    local proxy_ipv4="" proxy_ipv6="" direct_ipv4=""
 
     echo "=========================================="
-    echo "  Mihomo 使用验证"
+    echo "  Mihomo 可用性全面验证"
     echo "=========================================="
     echo ""
 
+    echo "--- [1/5] 配置文件与服务状态 ---"
     if [ ! -f "$CONFIG_DIR/config.yaml" ]; then
         print_error "配置文件不存在: $CONFIG_DIR/config.yaml"
         exit 1
     fi
 
     validate_config_file "$CONFIG_DIR/config.yaml" || failed=1
-
     show_config_summary "$CONFIG_DIR/config.yaml"
-    proxy_count=$(count_config_section_items "$CONFIG_DIR/config.yaml" "proxies" "^[[:space:]]*-[[:space:]]+name:")
+    proxy_count=$(count_config_section_items "$CONFIG_DIR/config.yaml" "proxies" "^[[:space:]]*(-[[:space:]]+)?name:[[:space:]]|^[[:space:]]*-[[:space:]]*\{[^}]*name:")
     provider_count=$(count_config_section_items "$CONFIG_DIR/config.yaml" "proxy-providers" "^[[:space:]][[:space:]][^[:space:]#][^:]*:")
     if [ "$proxy_count" -eq 0 ] && [ "$provider_count" -eq 0 ]; then
         print_warning "当前没有代理节点或代理提供器，本次只能验证 Mihomo 直连模式"
@@ -1456,17 +1608,22 @@ verify_service() {
         print_error "systemd 服务未运行，请先执行: $0 start"
         failed=1
     fi
+    echo ""
 
+    echo "--- [2/5] 控制 API 与当前生效节点 ---"
     controller_url=$(get_controller_base_url)
     if curl_controller_api "/version"; then
         print_success "控制 API 正常: $controller_url"
+        show_verify_active_proxies
     else
         print_warning "控制 API 无法访问: $controller_url"
         print_info "如需 Web 面板，请确认 external-controller、secret 和防火墙设置"
         failed=1
     fi
+    echo ""
 
-    for proxy_url in $(subscription_proxy_urls); do
+    echo "--- [3/5] 本机代理端口监听 ---"
+    for proxy_url in $(configured_proxy_urls); do
         case "$seen_proxies" in
             *" $proxy_url "*) continue ;;
         esac
@@ -1474,27 +1631,63 @@ verify_service() {
         proxy_port=${proxy_url##*:}
 
         if is_tcp_port_open 127.0.0.1 "$proxy_port"; then
-            print_success "本机代理端口已监听: $proxy_url"
-            if try_proxy_access "$proxy_url"; then
-                if [ "$missing_proxy" -eq 1 ]; then
-                    print_success "Mihomo 直连模式网络访问正常"
-                    print_warning "未配置代理节点，不能判定代理节点是否可用"
-                    return 1
-                fi
-                if [ "$failed" -eq 0 ]; then
-                    print_success "Mihomo 服务与网络连通性验证通过"
-                    return 0
-                fi
-                print_warning "网络访问正常，但上面的基础检查仍有异常，请按提示处理"
-                return 1
-            fi
+            print_success "代理端口已监听: $proxy_url"
+            [ -n "$active_proxy_url" ] || active_proxy_url="$proxy_url"
         else
-            print_warning "本机代理端口未监听: $proxy_url"
+            print_warning "代理端口未监听: $proxy_url"
         fi
     done
 
-    print_error "未通过 Mihomo 网络连通性验证"
-    print_info "可查看日志定位原因: journalctl -u $SERVICE_NAME -n 100 --no-pager"
+    if [ -z "$active_proxy_url" ]; then
+        print_error "未检测到任何已监听的本机代理端口"
+        print_info "可查看日志定位原因: journalctl -u $SERVICE_NAME -n 100 --no-pager"
+        return 1
+    fi
+    echo ""
+
+    echo "--- [4/5] 代理连通性与延迟测速 ($active_proxy_url) ---"
+    if ! try_proxy_access "$active_proxy_url"; then
+        print_error "未通过 Mihomo 网络连通性验证"
+        print_info "排查建议: 1) 检查菜单 12 切换可用节点  2) 执行菜单 2 更新订阅  3) 查看日志: journalctl -u $SERVICE_NAME -n 100 --no-pager"
+        return 1
+    fi
+    echo ""
+
+    echo "--- [5/5] 代理出口 IP 与双栈检测 ---"
+    proxy_ipv4=$(probe_ip_via_proxy "$active_proxy_url" -4 || true)
+    proxy_ipv6=$(probe_ip_via_proxy "$active_proxy_url" -6 || true)
+    direct_ipv4=$(probe_direct_ipv4 || true)
+
+    if [ -n "$proxy_ipv4" ]; then
+        print_success "代理出口 IPv4: $proxy_ipv4"
+        if [ -n "$direct_ipv4" ]; then
+            if [ "$proxy_ipv4" != "$direct_ipv4" ]; then
+                print_success "出口校验通过（本机直连 IP: $direct_ipv4 -> 代理出口 IP: $proxy_ipv4）"
+            else
+                print_warning "代理出口 IPv4 与本机直连 IP 相同（$proxy_ipv4），请确认当前节点未处于 DIRECT 直连模式"
+            fi
+        fi
+    else
+        print_warning "未能获取代理出口 IPv4（可能探测接口受限或当前节点仅支持 IPv6）"
+    fi
+
+    if [ -n "$proxy_ipv6" ]; then
+        print_success "代理出口 IPv6: $proxy_ipv6（双栈可用）"
+    else
+        print_info "代理出口 IPv6: 未检测到（当前节点可能为纯 IPv4 出口）"
+    fi
+    echo ""
+
+    if [ "$missing_proxy" -eq 1 ]; then
+        print_success "Mihomo 直连模式网络访问正常"
+        print_warning "未配置代理节点，不能判定代理节点是否可用"
+        return 1
+    fi
+    if [ "$failed" -eq 0 ]; then
+        print_success "Mihomo 服务、节点代理与网络连通性验证全部通过"
+        return 0
+    fi
+    print_warning "代理网络访问正常，但上面的基础检查仍有异常，请按提示处理"
     return 1
 }
 
@@ -1574,10 +1767,133 @@ uninstall_mihomo() {
     print_success "卸载完成"
 }
 
+resolve_self_script_path() {
+    local self="$0"
+    if command -v readlink >/dev/null 2>&1; then
+        readlink -f "$self" 2>/dev/null || echo "$self"
+    else
+        echo "$self"
+    fi
+}
+
+derive_script_update_url() {
+    local explicit_url="${1:-}"
+    if [ -n "$explicit_url" ]; then
+        echo "$explicit_url"
+        return 0
+    fi
+    if [ -n "$SCRIPT_UPDATE_URL" ]; then
+        echo "$SCRIPT_UPDATE_URL"
+        return 0
+    fi
+    if [ -s "$SCRIPT_UPDATE_URL_FILE" ]; then
+        head -n 1 "$SCRIPT_UPDATE_URL_FILE" | tr -d '\r\n'
+        return 0
+    fi
+    if [ -s "$SUBSCRIPTION_FILE" ]; then
+        local sub_url origin
+        sub_url="$(head -n 1 "$SUBSCRIPTION_FILE" | tr -d '\r\n')"
+        if [[ "$sub_url" =~ ^(https?://[^/]+) ]]; then
+            origin="${BASH_REMATCH[1]}"
+            echo "${origin}/downloads/mihomo-manager.sh"
+            return 0
+        fi
+    fi
+    echo "https://raw.githubusercontent.com/ShuaiJustin/Vpanel/main/web/public/downloads/mihomo-manager.sh"
+}
+
+extract_script_version() {
+    local file_path="$1"
+    sed -n 's/^SCRIPT_VERSION="\${SCRIPT_VERSION:-\([^}]*\)}"$/\1/p' "$file_path" | head -n 1
+}
+
+self_update_script() {
+    local explicit_url="${1:-}"
+    require_commands curl bash mktemp
+
+    local target_script update_url tmp_file remote_version target_dir
+    target_script="$(resolve_self_script_path)"
+    if [ ! -f "$target_script" ]; then
+        print_error "无法定位当前脚本文件（$target_script），请先将脚本保存为本地文件后再执行更新"
+        exit 1
+    fi
+
+    update_url="$(derive_script_update_url "$explicit_url")"
+    if [[ ! "$update_url" =~ ^https?:// ]]; then
+        print_error "无效的脚本更新地址: $update_url"
+        exit 1
+    fi
+
+    print_info "当前脚本版本: $SCRIPT_VERSION"
+    print_info "正在检查并下载最新脚本: $update_url"
+
+    tmp_file="$(mktemp /tmp/mihomo-manager-update.XXXXXX)"
+    trap 'rm -f "${tmp_file:-}"' RETURN
+
+    if ! curl -fsSL \
+        --connect-timeout "$CURL_CONNECT_TIMEOUT" \
+        --max-time "$CURL_METADATA_MAX_TIME" \
+        --retry "$CURL_RETRY" \
+        "$update_url" -o "$tmp_file"; then
+        print_error "下载最新脚本失败: $update_url"
+        print_info "可通过参数指定面板脚本地址，例如: $0 self-update \"https://你的面板域名/downloads/mihomo-manager.sh\""
+        exit 1
+    fi
+
+    if [ ! -s "$tmp_file" ] || ! head -n 1 "$tmp_file" | grep -qE '^#!.*bash'; then
+        print_error "下载的文件不是有效的 Bash 脚本（可能返回了错误页面），已取消更新"
+        exit 1
+    fi
+
+    if ! grep -q "Mihomo CLI management script" "$tmp_file"; then
+        print_error "下载内容校验失败（非 Mihomo 管理脚本），已取消更新"
+        exit 1
+    fi
+
+    if ! bash -n "$tmp_file"; then
+        print_error "下载的新脚本存在语法错误，已取消更新"
+        exit 1
+    fi
+
+    remote_version="$(extract_script_version "$tmp_file")"
+    if cmp -s "$target_script" "$tmp_file"; then
+        print_success "当前脚本已是最新版本（${remote_version:-$SCRIPT_VERSION}）"
+        return 0
+    fi
+
+    target_dir="$(dirname "$target_script")"
+    if [ ! -w "$target_dir" ] || [ ! -w "$target_script" ]; then
+        print_error "无权写入 $target_script，请使用 sudo 运行或检查目录权限/是否被 chattr +i 锁定"
+        exit 1
+    fi
+
+    cp -f "$target_script" "${target_script}.bak" 2>/dev/null || true
+    chmod 0755 "$tmp_file"
+    if ! mv -f "$tmp_file" "$target_script"; then
+        print_error "替换脚本失败（$target_script），请检查文件权限或系统加固设置"
+        exit 1
+    fi
+    tmp_file=""
+
+    if [ -f "$AUTO_UPDATE_SCRIPT" ] && [ "$AUTO_UPDATE_SCRIPT" != "$target_script" ]; then
+        if ! install -m 0755 "$target_script" "${AUTO_UPDATE_SCRIPT}.tmp" 2>/dev/null || \
+           ! mv -f "${AUTO_UPDATE_SCRIPT}.tmp" "$AUTO_UPDATE_SCRIPT" 2>/dev/null; then
+            rm -f "${AUTO_UPDATE_SCRIPT}.tmp" 2>/dev/null || true
+            print_warning "已更新 $target_script，但同步更新 $AUTO_UPDATE_SCRIPT 失败（可能被系统加固锁定）"
+        fi
+    fi
+
+    if [ -d "$CONFIG_DIR" ] && [ -w "$CONFIG_DIR" ]; then
+        printf '%s\n' "$update_url" > "$SCRIPT_UPDATE_URL_FILE" 2>/dev/null || true
+    fi
+
+    print_success "脚本更新成功: $SCRIPT_VERSION -> ${remote_version:-latest}（已备份旧版至 ${target_script}.bak）"
+}
+
 show_menu() {
     clear 2>/dev/null || true
     echo "=========================================="
-    echo "       Mihomo CLI 管理脚本"
+    echo "       Mihomo CLI 管理脚本 (v$SCRIPT_VERSION)"
     echo "=========================================="
     echo ""
 
@@ -1618,6 +1934,7 @@ show_menu() {
     echo " 18) 禁用订阅自动更新"
     echo " 19) 卸载 Mihomo"
     echo " 20) 显示帮助"
+    echo " 21) 更新管理脚本"
     echo "  0) 退出"
     echo ""
     echo "=========================================="
@@ -1630,7 +1947,17 @@ pause_menu() {
 }
 
 run_menu_action() {
-    ("$@") || true
+    local status=0
+    set +e
+    (
+        set -euo pipefail
+        "$@"
+    )
+    status=$?
+    set -e
+    if [ "$status" -ne 0 ]; then
+        print_error "操作未完成（退出码: $status）"
+    fi
     pause_menu
 }
 
@@ -1644,7 +1971,7 @@ interactive_menu() {
 
     while true; do
         show_menu
-        read -r -p "请选择操作 [0-20]: " choice
+        read -r -p "请选择操作 [0-21]: " choice
         echo ""
 
         case "$choice" in
@@ -1710,6 +2037,12 @@ interactive_menu() {
             20)
                 run_menu_action show_usage
                 ;;
+            21)
+                local default_update_url input_update_url
+                default_update_url="$(derive_script_update_url "")"
+                read -r -p "脚本下载地址（回车默认: $default_update_url）: " input_update_url
+                run_menu_action self_update_script "${input_update_url:-}"
+                ;;
             0)
                 print_info "退出脚本"
                 exit 0
@@ -1742,6 +2075,7 @@ show_usage() {
   $0 edit
   $0 dashboard
   $0 proxy on|off
+  $0 self-update [脚本地址]
   $0 uninstall
 
 常用示例:
@@ -1749,6 +2083,7 @@ show_usage() {
   sudo bash $0 install
   sudo bash $0 update "https://example.com/sub?format=clashmeta"
   sudo bash $0 auto-update enable 24
+  sudo bash $0 self-update
   sudo bash $0 verify
   sudo systemctl status $SERVICE_NAME
 
@@ -1809,6 +2144,7 @@ main() {
                 *) print_error "用法: $0 proxy on|off"; exit 1 ;;
             esac
             ;;
+        self-update|update-script|upgrade-script) self_update_script "${2:-}" ;;
         help|--help|-h|"") show_usage ;;
         *)
             print_error "未知命令: $1"

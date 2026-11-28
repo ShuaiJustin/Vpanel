@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"runtime"
@@ -397,6 +398,7 @@ func (s *RemoteDeployService) Deploy(ctx context.Context, config *DeployConfig) 
 		publish("failed", result.Message, &finishedAt)
 		return result, err
 	}
+	s.detectAndPersistRemoteIPv6(ctx, client, config.NodeID, &logBuffer)
 	markSuccess(stepIdx)
 
 	logBuffer.WriteString("\n========================================\n")
@@ -1801,4 +1803,71 @@ mv -f -- %s %s
 
 	logBuffer.WriteString("✓ 文件上传完成并通过校验\n")
 	return nil
+}
+
+var (
+	globalUnicastIPv6Prefix = netip.MustParsePrefix("2000::/3")
+	docIPv6Prefix           = netip.MustParsePrefix("2001:db8::/32")
+	teredoIPv6Prefix        = netip.MustParsePrefix("2001::/32")
+)
+
+func parseRemotePublicIPv6(output, primaryAddress string) string {
+	primary := strings.Trim(strings.TrimSpace(primaryAddress), "[]")
+	for _, rawLine := range strings.Split(output, "\n") {
+		candidate := strings.TrimSpace(rawLine)
+		if idx := strings.IndexByte(candidate, '/'); idx >= 0 {
+			candidate = candidate[:idx]
+		}
+		candidate = strings.Trim(strings.TrimSpace(candidate), "[]")
+		if candidate == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(candidate)
+		if err != nil || !addr.Is6() || addr.Is4In6() {
+			continue
+		}
+		if !globalUnicastIPv6Prefix.Contains(addr) || docIPv6Prefix.Contains(addr) || teredoIPv6Prefix.Contains(addr) {
+			continue
+		}
+		normalized := addr.String()
+		if normalized == primary {
+			continue
+		}
+		return normalized
+	}
+	return ""
+}
+
+func (s *RemoteDeployService) detectAndPersistRemoteIPv6(ctx context.Context, client *ssh.Client, nodeID int64, logBuffer *bytes.Buffer) {
+	if s == nil || s.nodeRepo == nil || client == nil || nodeID <= 0 {
+		return
+	}
+	updater, ok := s.nodeRepo.(interface {
+		UpdateIPv6Address(ctx context.Context, id int64, ipv6 string) error
+	})
+	if !ok {
+		return
+	}
+	existing, err := s.nodeRepo.GetByID(ctx, nodeID)
+	if err != nil || existing == nil || strings.TrimSpace(existing.IPv6Address) != "" {
+		return
+	}
+
+	stdout, _, err := s.runRemoteCommand(ctx, client, `ip -6 -o addr show scope global up 2>/dev/null | awk '{print $4}'`, 5*time.Second)
+	if err != nil {
+		return
+	}
+	detected := parseRemotePublicIPv6(stdout, existing.Address)
+	if detected == "" {
+		return
+	}
+	if err := updater.UpdateIPv6Address(ctx, nodeID, detected); err != nil {
+		s.logger.Warn("保存远程部署检测到的公网 IPv6 失败",
+			logger.F("node_id", nodeID),
+			logger.Err(err))
+		return
+	}
+	if logBuffer != nil {
+		logBuffer.WriteString(fmt.Sprintf("✓ 自动检测到双栈公网 IPv6: %s\n", detected))
+	}
 }

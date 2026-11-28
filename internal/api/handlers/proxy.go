@@ -2,10 +2,16 @@ package handlers
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -151,6 +157,7 @@ type ProxyResponse struct {
 	Protocol      string         `json:"protocol"`
 	Port          int            `json:"port"`
 	Host          string         `json:"host,omitempty"`
+	Listen        string         `json:"listen,omitempty"`
 	Settings      map[string]any `json:"settings,omitempty"`
 	Enabled       bool           `json:"enabled"`
 	Remark        string         `json:"remark,omitempty"`
@@ -185,6 +192,15 @@ func (h *ProxyHandler) canAccessProxy(c *gin.Context, proxy *repository.Proxy) b
 func (h *ProxyHandler) List(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if offset < 0 {
+		offset = 0
+	}
 
 	userID, _, isAdmin := getUserFromContext(c)
 
@@ -231,13 +247,14 @@ func (h *ProxyHandler) List(c *gin.Context) {
 	ctx = context.WithValue(ctx, proxyListDataKey{}, listData)
 	response := make([]ProxyResponse, len(proxies))
 	for i, p := range proxies {
-		response[i] = h.buildProxyResponse(ctx, p)
+		response[i] = h.buildProxyResponseForRole(ctx, p, isAdmin)
 	}
 
 	c.JSON(http.StatusOK, response)
 }
 
 type CreateProxyRequest struct {
+	UserID   *int64         `json:"user_id"`
 	Name     string         `json:"name" binding:"required"`
 	Protocol string         `json:"protocol" binding:"required"`
 	Port     int            `json:"port" binding:"required,min=1,max=65535"`
@@ -248,7 +265,37 @@ type CreateProxyRequest struct {
 	Remark   string         `json:"remark"`
 }
 
-// Create creates a new proxy for the authenticated user.
+func (h *ProxyHandler) checkPortConflict(ctx context.Context, nodeID *int64, port int, excludeID int64) (*repository.Proxy, error) {
+	if checker, ok := h.proxyRepo.(interface {
+		GetByNodeAndPort(ctx context.Context, nodeID *int64, port int, excludeID int64) (*repository.Proxy, error)
+	}); ok {
+		return checker.GetByNodeAndPort(ctx, nodeID, port, excludeID)
+	}
+	existing, err := h.proxyRepo.GetByPort(ctx, port)
+	if err != nil || existing == nil || existing.ID == excludeID {
+		return nil, err
+	}
+	return existing, nil
+}
+
+func (h *ProxyHandler) validateNodeAndPort(ctx context.Context, nodeID *int64, port int) (int, string) {
+	if nodeID == nil || *nodeID <= 0 || h.nodeRepo == nil {
+		return 0, ""
+	}
+	nodeModel, err := h.nodeRepo.GetByID(ctx, *nodeID)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return http.StatusBadRequest, "Selected node does not exist"
+		}
+		return http.StatusInternalServerError, "Failed to verify node"
+	}
+	if nodeModel != nil && nodeModel.Port > 0 && port == nodeModel.Port {
+		return http.StatusConflict, fmt.Sprintf("Port %d conflicts with node agent port", port)
+	}
+	return 0, ""
+}
+
+// Create creates a new proxy for the authenticated user (or shared proxy user_id=0 for admins).
 func (h *ProxyHandler) Create(c *gin.Context) {
 	var req CreateProxyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -256,7 +303,24 @@ func (h *ProxyHandler) Create(c *gin.Context) {
 		return
 	}
 
-	userID, _, _ := getUserFromContext(c)
+	userID, _, isAdmin := getUserFromContext(c)
+	ownerUserID := userID
+	if isAdmin {
+		if req.UserID != nil {
+			if *req.UserID < 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user_id"})
+				return
+			}
+			ownerUserID = *req.UserID
+		} else {
+			// Admin-created proxies default to shared node proxies (user_id = 0)
+			// so Xray config generation includes them without requiring an admin subscription.
+			ownerUserID = 0
+		}
+	}
+	if req.NodeID != nil && *req.NodeID <= 0 {
+		req.NodeID = nil
+	}
 
 	protocol, ok := h.proxyManager.GetProtocol(req.Protocol)
 	if !ok {
@@ -308,8 +372,13 @@ func (h *ProxyHandler) Create(c *gin.Context) {
 		return
 	}
 
-	// Check for port conflict
-	existingProxy, err := h.proxyRepo.GetByPort(c.Request.Context(), req.Port)
+	if statusCode, msg := h.validateNodeAndPort(c.Request.Context(), req.NodeID, req.Port); statusCode != 0 {
+		c.JSON(statusCode, gin.H{"error": msg})
+		return
+	}
+
+	// Check for port conflict on the target node
+	existingProxy, err := h.checkPortConflict(c.Request.Context(), req.NodeID, req.Port, 0)
 	if err != nil {
 		h.logger.Error("failed to check port conflict", logger.F("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to check port availability"})
@@ -328,12 +397,12 @@ func (h *ProxyHandler) Create(c *gin.Context) {
 	}
 
 	proxyModel := &repository.Proxy{
-		UserID:   userID,
+		UserID:   ownerUserID,
 		NodeID:   req.NodeID, // 设置节点 ID
 		Name:     req.Name,
 		Protocol: req.Protocol,
 		Port:     req.Port,
-		Host:     req.Host,
+		Host:     strings.TrimSpace(req.Host),
 		Settings: settings.Settings,
 		Enabled:  req.Enabled,
 		Remark:   req.Remark,
@@ -345,17 +414,17 @@ func (h *ProxyHandler) Create(c *gin.Context) {
 		return
 	}
 
-	h.logger.Info("proxy created", logger.F("proxy_id", proxyModel.ID), logger.F("user_id", userID))
+	h.logger.Info("proxy created", logger.F("proxy_id", proxyModel.ID), logger.F("user_id", ownerUserID))
 	h.queueNodeConfigSync(c.Request.Context(), proxyModel.NodeID, "proxy_create", "proxy created")
 
 	emitAudit(c, h.auditService, monitor.AuditEntry{
 		Action:       monitor.ActionProxyCreate,
 		ResourceType: monitor.ResourceProxy,
 		ResourceID:   strconv.FormatInt(proxyModel.ID, 10),
-		Details:      map[string]any{"name": proxyModel.Name, "protocol": proxyModel.Protocol, "user_id": userID},
+		Details:      map[string]any{"name": proxyModel.Name, "protocol": proxyModel.Protocol, "user_id": ownerUserID},
 	})
 
-	c.JSON(http.StatusCreated, h.buildProxyResponse(c.Request.Context(), proxyModel))
+	c.JSON(http.StatusCreated, h.buildProxyResponseForRole(c.Request.Context(), proxyModel, isAdmin))
 }
 
 // Get retrieves a proxy by ID.
@@ -383,17 +452,21 @@ func (h *ProxyHandler) Get(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, h.buildProxyResponse(c.Request.Context(), p))
+	_, _, isAdmin := getUserFromContext(c)
+	c.JSON(http.StatusOK, h.buildProxyResponseForRole(c.Request.Context(), p, isAdmin))
 }
 
 type UpdateProxyRequest struct {
-	Name     string         `json:"name"`
-	Port     int            `json:"port"`
-	Host     string         `json:"host"`
-	NodeID   *int64         `json:"node_id"` // 节点 ID
-	Settings map[string]any `json:"settings"`
-	Enabled  *bool          `json:"enabled"`
-	Remark   string         `json:"remark"`
+	UserID    *int64         `json:"user_id"`
+	Name      string         `json:"name"`
+	Port      int            `json:"port"`
+	Host      string         `json:"host"`
+	ClearHost bool           `json:"clear_host"`
+	NodeID    *int64         `json:"node_id"` // 节点 ID
+	ClearNode bool           `json:"clear_node"`
+	Settings  map[string]any `json:"settings"`
+	Enabled   *bool          `json:"enabled"`
+	Remark    string         `json:"remark"`
 }
 
 // Update updates a proxy.
@@ -426,45 +499,105 @@ func (h *ProxyHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
+	_, _, isAdmin := getUserFromContext(c)
 
-	// Check for port conflict if port is being changed
-	if req.Port > 0 && req.Port != p.Port {
-		existingProxy, err := h.proxyRepo.GetByPort(c.Request.Context(), req.Port)
+	previousNodeID := p.NodeID
+	targetNodeID := p.NodeID
+	if req.ClearNode {
+		targetNodeID = nil
+	} else if req.NodeID != nil {
+		if *req.NodeID <= 0 {
+			targetNodeID = nil
+		} else {
+			targetNodeID = req.NodeID
+		}
+	}
+	nodeChanged := (previousNodeID == nil) != (targetNodeID == nil) ||
+		(previousNodeID != nil && targetNodeID != nil && *previousNodeID != *targetNodeID)
+
+	targetPort := p.Port
+	if req.Port > 0 {
+		if req.Port > 65535 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid port"})
+			return
+		}
+		targetPort = req.Port
+	}
+
+	if statusCode, msg := h.validateNodeAndPort(c.Request.Context(), targetNodeID, targetPort); statusCode != 0 {
+		c.JSON(statusCode, gin.H{"error": msg})
+		return
+	}
+
+	// Check for port conflict if port or target node is being changed
+	if targetPort != p.Port || nodeChanged {
+		existingProxy, err := h.checkPortConflict(c.Request.Context(), targetNodeID, targetPort, id)
 		if err != nil {
 			h.logger.Error("failed to check port conflict", logger.F("error", err))
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to check port availability"})
 			return
 		}
-		if existingProxy != nil && existingProxy.ID != id {
+		if existingProxy != nil {
 			c.JSON(http.StatusConflict, gin.H{
 				"error": "Port is already in use",
 				"details": gin.H{
 					"conflicting_proxy_id":   existingProxy.ID,
 					"conflicting_proxy_name": existingProxy.Name,
-					"port":                   req.Port,
+					"port":                   targetPort,
 				},
 			})
 			return
 		}
 	}
 
+	if req.Enabled != nil && *req.Enabled && h.settingsService != nil && !h.settingsService.IsProtocolEnabled(c.Request.Context(), p.Protocol) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("协议 %s 已在 系统设置 → 协议管理 中禁用", p.Protocol),
+		})
+		return
+	}
+
 	if req.Name != "" {
 		p.Name = req.Name
 	}
-	if req.Port > 0 {
-		p.Port = req.Port
+	p.Port = targetPort
+	if req.ClearHost {
+		p.Host = ""
+	} else if req.Host != "" {
+		p.Host = strings.TrimSpace(req.Host)
 	}
-	if req.Host != "" {
-		p.Host = req.Host
-	}
-	if req.NodeID != nil {
-		p.NodeID = req.NodeID
+	p.NodeID = targetNodeID
+	if isAdmin && req.UserID != nil && *req.UserID >= 0 {
+		p.UserID = *req.UserID
 	}
 	if req.Settings != nil {
 		normalizedSettings, err := proxy.NormalizeSettings(p.Protocol, req.Settings)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
+		}
+		if h.settingsService != nil {
+			if network, ok := normalizedSettings["network"].(string); ok && network != "" && !h.settingsService.IsTransportEnabled(c.Request.Context(), network) {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("传输层 %s 已在 系统设置 → 协议管理 中禁用", network),
+				})
+				return
+			}
+		}
+		if protocol, ok := h.proxyManager.GetProtocol(p.Protocol); ok {
+			if err := protocol.Validate(&proxy.Settings{
+				ID:       p.ID,
+				Name:     p.Name,
+				Protocol: p.Protocol,
+				Port:     p.Port,
+				Host:     p.Host,
+				Settings: normalizedSettings,
+				Enabled:  p.Enabled,
+				Remark:   p.Remark,
+			}); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
 		}
 		p.Settings = normalizedSettings
 	}
@@ -479,6 +612,9 @@ func (h *ProxyHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update proxy"})
 		return
 	}
+	if nodeChanged && previousNodeID != nil {
+		h.queueNodeConfigSync(c.Request.Context(), previousNodeID, "proxy_update", "proxy detached from node")
+	}
 	h.queueNodeConfigSync(c.Request.Context(), p.NodeID, "proxy_update", "proxy updated")
 
 	emitAudit(c, h.auditService, monitor.AuditEntry{
@@ -488,7 +624,7 @@ func (h *ProxyHandler) Update(c *gin.Context) {
 		Details:      map[string]any{"name": p.Name, "protocol": p.Protocol},
 	})
 
-	c.JSON(http.StatusOK, h.buildProxyResponse(c.Request.Context(), p))
+	c.JSON(http.StatusOK, h.buildProxyResponseForRole(c.Request.Context(), p, isAdmin))
 }
 
 func (h *ProxyHandler) loadProxyNode(ctx context.Context, p *repository.Proxy) *repository.Node {
@@ -526,11 +662,52 @@ func resolveProxyServerAddress(p *repository.Proxy, nodeModel *repository.Node, 
 	return ""
 }
 
+func sanitizeProxySettingsForNonAdmin(settings map[string]any) map[string]any {
+	if settings == nil {
+		return nil
+	}
+	cloned := make(map[string]any, len(settings))
+	for k, v := range settings {
+		if k == "privateKey" || k == "private_key" {
+			continue
+		}
+		if k == "reality_settings" || k == "realitySettings" {
+			if rs, ok := v.(map[string]any); ok {
+				rsCopy := make(map[string]any, len(rs))
+				for rk, rv := range rs {
+					if rk == "privateKey" || rk == "private_key" {
+						continue
+					}
+					rsCopy[rk] = rv
+				}
+				cloned[k] = rsCopy
+				continue
+			}
+		}
+		cloned[k] = v
+	}
+	return cloned
+}
+
 func (h *ProxyHandler) buildProxyResponse(ctx context.Context, p *repository.Proxy) ProxyResponse {
+	return h.buildProxyResponseForRole(ctx, p, true)
+}
+
+func (h *ProxyHandler) buildProxyResponseForRole(ctx context.Context, p *repository.Proxy, isAdmin bool) ProxyResponse {
 	nodeModel := h.loadProxyNode(ctx, p)
 	resolvedHost := resolveProxyServerAddress(p, nodeModel, p.Settings)
 	if resolvedHost == "" {
 		resolvedHost = p.Host
+	}
+	listen := ""
+	if rawHost := strings.TrimSpace(p.Host); rawHost != "" {
+		if net.ParseIP(strings.Trim(rawHost, "[]")) != nil {
+			listen = rawHost
+		}
+	}
+	settingsOut := p.Settings
+	if !isAdmin {
+		settingsOut = sanitizeProxySettingsForNonAdmin(p.Settings)
 	}
 
 	response := ProxyResponse{
@@ -541,7 +718,8 @@ func (h *ProxyHandler) buildProxyResponse(ctx context.Context, p *repository.Pro
 		Protocol:  p.Protocol,
 		Port:      p.Port,
 		Host:      resolvedHost,
-		Settings:  p.Settings,
+		Listen:    listen,
+		Settings:  settingsOut,
 		Enabled:   p.Enabled,
 		Remark:    p.Remark,
 		CreatedAt: p.CreatedAt.Format("2006-01-02T15:04:05Z"),
@@ -990,7 +1168,9 @@ func (h *ProxyHandler) BatchOperation(c *gin.Context) {
 
 	userID, _, isAdmin := getUserFromContext(c)
 
-	// Verify access to all proxies
+	// Load and verify access to all proxies once (prevents 2N queries and nil deref)
+	proxies := make([]*repository.Proxy, 0, len(req.IDs))
+	affectedNodes := make(map[int64]struct{})
 	for _, id := range req.IDs {
 		p, err := h.proxyRepo.GetByID(c.Request.Context(), id)
 		if err != nil {
@@ -1005,21 +1185,23 @@ func (h *ProxyHandler) BatchOperation(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Access denied", "proxy_id": id})
 			return
 		}
+		proxies = append(proxies, p)
+		if p.NodeID != nil && *p.NodeID > 0 {
+			affectedNodes[*p.NodeID] = struct{}{}
+		}
 	}
 
 	var err error
 	switch req.Operation {
 	case "enable":
-		for _, id := range req.IDs {
-			p, _ := h.proxyRepo.GetByID(c.Request.Context(), id)
+		for _, p := range proxies {
 			p.Enabled = true
 			if err = h.proxyRepo.Update(c.Request.Context(), p); err != nil {
 				break
 			}
 		}
 	case "disable":
-		for _, id := range req.IDs {
-			p, _ := h.proxyRepo.GetByID(c.Request.Context(), id)
+		for _, p := range proxies {
 			p.Enabled = false
 			if err = h.proxyRepo.Update(c.Request.Context(), p); err != nil {
 				break
@@ -1035,6 +1217,17 @@ func (h *ProxyHandler) BatchOperation(c *gin.Context) {
 		return
 	}
 
+	for nodeID := range affectedNodes {
+		nid := nodeID
+		h.queueNodeConfigSync(c.Request.Context(), &nid, "proxy_batch_"+req.Operation, "batch proxy "+req.Operation)
+	}
+
+	emitAudit(c, h.auditService, monitor.AuditEntry{
+		Action:       monitor.AuditAction("proxy_batch_" + req.Operation),
+		ResourceType: monitor.ResourceProxy,
+		Details:      map[string]any{"operation": req.Operation, "count": len(req.IDs), "ids": req.IDs},
+	})
+
 	h.logger.Info("batch operation completed",
 		logger.F("operation", req.Operation),
 		logger.F("count", len(req.IDs)),
@@ -1043,5 +1236,27 @@ func (h *ProxyHandler) BatchOperation(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Batch operation completed successfully",
 		"count":   len(req.IDs),
+	})
+}
+
+// GenerateRealityKeypair generates an X25519 keypair and random ShortId for VLESS REALITY.
+func (h *ProxyHandler) GenerateRealityKeypair(c *gin.Context) {
+	privateKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		h.logger.Error("failed to generate reality keypair", logger.F("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate REALITY keypair"})
+		return
+	}
+	shortID := make([]byte, 8)
+	if _, err := rand.Read(shortID); err != nil {
+		h.logger.Error("failed to generate reality short_id", logger.F("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate REALITY short_id"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"private_key": base64.RawURLEncoding.EncodeToString(privateKey.Bytes()),
+		"public_key":  base64.RawURLEncoding.EncodeToString(privateKey.PublicKey().Bytes()),
+		"short_id":    hex.EncodeToString(shortID),
 	})
 }

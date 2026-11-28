@@ -17,13 +17,25 @@ import (
 
 // Supported encryption methods.
 var supportedMethods = map[string]bool{
-	"aes-128-gcm":             true,
-	"aes-256-gcm":             true,
-	"chacha20-ietf-poly1305":  true,
-	"2022-blake3-aes-128-gcm": true,
-	"2022-blake3-aes-256-gcm": true,
-	"none":                    true,
-	"plain":                   true,
+	"aes-128-gcm":                  true,
+	"aes-256-gcm":                  true,
+	"chacha20-ietf-poly1305":       true,
+	"2022-blake3-aes-128-gcm":      true,
+	"2022-blake3-aes-256-gcm":      true,
+	"2022-blake3-chacha20-poly1305": true,
+	"none":                         true,
+	"plain":                        true,
+}
+
+func ss2022RequiredKeyBytes(method string) int {
+	switch method {
+	case "2022-blake3-aes-128-gcm":
+		return 16
+	case "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305":
+		return 32
+	default:
+		return 0
+	}
 }
 
 // Protocol implements the Shadowsocks protocol.
@@ -134,7 +146,8 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 	// https://shadowsocks.org/doc/sip002.html mandates URL-safe Base64 without padding.
 	userInfo := base64.RawURLEncoding.EncodeToString([]byte(method + ":" + password))
 
-	link := fmt.Sprintf("ss://%s@%s", userInfo, net.JoinHostPort(server, strconv.Itoa(settings.Port)))
+	port := proxy.ResolveServerPort(settings.Port, settings.Settings)
+	link := fmt.Sprintf("ss://%s@%s", userInfo, net.JoinHostPort(server, strconv.Itoa(port)))
 
 	// Add plugin if specified
 	if plugin := settings.GetString("plugin"); plugin != "" {
@@ -294,6 +307,15 @@ func (p *Protocol) Validate(settings *proxy.Settings) error {
 	password := settings.GetString("password")
 	if password == "" {
 		return errors.NewValidationError("password is required", nil)
+	}
+	if reqBytes := ss2022RequiredKeyBytes(method); reqBytes > 0 {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(password))
+		if err != nil || len(decoded) != reqBytes {
+			return errors.NewValidationError(
+				fmt.Sprintf("Shadowsocks 2022 method %s requires a standard Base64 key decoding to %d bytes", method, reqBytes),
+				err,
+			)
+		}
 	}
 
 	return nil

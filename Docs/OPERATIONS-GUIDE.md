@@ -13,13 +13,13 @@
 **每日检查**:
 ```bash
 # 检查所有组件
-./scripts/health-check.sh all
+./scripts/ops/health-check.sh all
 
 # 检查 Panel
-./scripts/health-check.sh panel
+./scripts/ops/health-check.sh panel
 
 # 检查 Agent
-./scripts/health-check.sh agent
+./scripts/ops/health-check.sh agent
 ```
 
 **检查项**:
@@ -42,25 +42,25 @@
 **自动备份**:
 ```bash
 # 设置每日自动备份
-(crontab -l 2>/dev/null; echo "0 3 * * * cd /path/to/vpanel && ./scripts/backup.sh all") | crontab -
+(crontab -l 2>/dev/null; echo "0 3 * * * cd /path/to/vpanel && ./scripts/ops/backup.sh all") | crontab -
 ```
 
 **手动备份**:
 ```bash
 # 备份所有内容
-./scripts/backup.sh all
+./scripts/ops/backup.sh all
 
 # 只备份数据库
-DB_PASSWORD=xxx ./scripts/backup.sh database
+DB_PASSWORD=xxx ./scripts/ops/backup.sh database
 
 # 只备份配置
-./scripts/backup.sh config
+./scripts/ops/backup.sh config
 ```
 
 **备份验证**:
 ```bash
 # 列出备份
-./scripts/backup.sh list
+./scripts/ops/backup.sh list
 
 # 验证备份完整性
 gunzip -t backups/database/vpanel_db_*.sql.gz
@@ -79,19 +79,19 @@ gunzip -t backups/database/vpanel_db_*.sql.gz
 **日志轮转**:
 ```bash
 # 设置自动轮转
-./scripts/log-rotate.sh setup
+./scripts/ops/log-rotate.sh setup
 
 # 手动轮转
-./scripts/log-rotate.sh rotate
+./scripts/ops/log-rotate.sh rotate
 
 # 清理旧日志
-./scripts/log-rotate.sh clean
+./scripts/ops/log-rotate.sh clean
 ```
 
 **日志分析**:
 ```bash
 # 分析日志
-./scripts/log-rotate.sh analyze
+./scripts/ops/log-rotate.sh analyze
 
 # 查看错误日志
 tail -f logs/vpanel.log | grep ERROR
@@ -449,7 +449,7 @@ sudo sysctl -p
 **升级前准备**:
 ```bash
 # 1. 备份数据
-./scripts/backup.sh all
+./scripts/ops/backup.sh all
 
 # 2. 查看变更日志
 cat CHANGELOG.md
@@ -478,7 +478,7 @@ wget https://github.com/xxx/vpanel/releases/download/v1.1.0/vpanel-agent
 systemctl start vpanel-agent
 
 # 6. 验证
-./scripts/health-check.sh all
+./scripts/ops/health-check.sh all
 ```
 
 **回滚**:
@@ -487,7 +487,7 @@ systemctl start vpanel-agent
 systemctl stop vpanel-agent
 cp vpanel.backup vpanel
 cp vpanel-agent.backup vpanel-agent
-./scripts/backup.sh restore backups/database/xxx.sql.gz
+./scripts/ops/backup.sh restore backups/database/xxx.sql.gz
 systemctl start vpanel-agent
 ```
 
@@ -578,19 +578,19 @@ systemctl start vpanel-agent
 systemctl stop vpanel-agent
 
 # 2. 恢复数据库
-./scripts/backup.sh restore backups/database/latest.sql.gz
+./scripts/ops/backup.sh restore backups/database/latest.sql.gz
 
 # 3. 恢复配置
-./scripts/backup.sh restore backups/config/latest.tar.gz
+./scripts/ops/backup.sh restore backups/config/latest.tar.gz
 
 # 4. 验证数据
-./scripts/verify-migration.sh
+./scripts/ops/health-check.sh panel
 
 # 5. 启动服务
 systemctl start vpanel-agent
 
 # 6. 验证功能
-./scripts/health-check.sh all
+./scripts/ops/health-check.sh all
 ```
 
 ---

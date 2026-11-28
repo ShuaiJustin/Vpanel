@@ -18,6 +18,7 @@ type Node struct {
 	ID                int64  `gorm:"primaryKey;autoIncrement"`
 	Name              string `gorm:"size:128;not null"`
 	Address           string `gorm:"size:256;not null"` // IP or domain
+	IPv6Address       string `gorm:"size:128"`          // Optional dual-stack IPv6 address (auto-detected or manual)
 	Port              int    `gorm:"default:18443"`     // Agent port
 	AccessDomain      string `gorm:"size:253"`
 	AccessDNSManaged  bool
@@ -86,6 +87,10 @@ type Node struct {
 
 	// 网络优化配置
 	NetworkOptimizationSettings string `gorm:"type:text"` // JSON encoded per-node optimization settings
+
+	// IP 质量体检报告
+	IPQualityReport    string     `gorm:"type:text"` // JSON encoded latest IPQuality report
+	IPQualityCheckedAt *time.Time `gorm:""`          // Latest IPQuality check timestamp
 
 	// Xray 状态
 	XrayRunning bool   `gorm:"default:false"` // Xray 是否运行
@@ -297,6 +302,31 @@ func (r *nodeRepository) update(ctx context.Context, node *Node, previous *Node,
 			return errors.NewConflictError("node", "id", node.ID)
 		}
 		return errors.NewNotFoundError("node", node.ID)
+	}
+	return nil
+}
+
+// UpdateIPv6Address updates only the node's dual-stack IPv6 address column.
+func (r *nodeRepository) UpdateIPv6Address(ctx context.Context, id int64, ipv6 string) error {
+	result := r.db.WithContext(ctx).Model(&Node{}).
+		Where("id = ?", id).
+		Update("ipv6_address", strings.TrimSpace(ipv6))
+	if result.Error != nil {
+		return errors.NewDatabaseError("failed to update node ipv6 address", result.Error)
+	}
+	return nil
+}
+
+// UpdateIPQualityReport updates only the node's cached IP quality report and check timestamp.
+func (r *nodeRepository) UpdateIPQualityReport(ctx context.Context, id int64, reportJSON string, checkedAt time.Time) error {
+	result := r.db.WithContext(ctx).Model(&Node{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"ip_quality_report":     reportJSON,
+			"ip_quality_checked_at": checkedAt,
+		})
+	if result.Error != nil {
+		return errors.NewDatabaseError("failed to update node ip quality report", result.Error)
 	}
 	return nil
 }

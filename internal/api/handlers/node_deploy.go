@@ -24,10 +24,11 @@ type NodeDeployHandler struct {
 	deployService  *node.RemoteDeployService
 	nodeService    *node.Service
 	entitlementSvc *entitlement.Service
-	auditService   monitor.AuditService
-	config         *config.Config
-	publicURL      func() string
-	logger         logger.Logger
+	auditService    monitor.AuditService
+	config          *config.Config
+	publicURL       func() string
+	onDeploySuccess func(ctx context.Context, nodeID int64)
+	logger          logger.Logger
 }
 
 // NewNodeDeployHandler creates a new node deploy handler.
@@ -54,6 +55,13 @@ func (h *NodeDeployHandler) WithPublicURLProvider(provider func() string) *NodeD
 // WithEntitlementService enables proactive proxy provisioning after successful node deployment.
 func (h *NodeDeployHandler) WithEntitlementService(svc *entitlement.Service) *NodeDeployHandler {
 	h.entitlementSvc = svc
+	return h
+}
+
+// WithDeploySuccessHook registers a callback invoked after a successful remote deployment
+// (e.g. to sync managed Cloudflare AAAA records when SSH deployment auto-detects IPv6).
+func (h *NodeDeployHandler) WithDeploySuccessHook(hook func(ctx context.Context, nodeID int64)) *NodeDeployHandler {
+	h.onDeploySuccess = hook
 	return h
 }
 
@@ -290,6 +298,11 @@ func (h *NodeDeployHandler) runAgentDeployment(cfg *node.DeployConfig) {
 	if _, err := h.deployService.Deploy(ctx, cfg); err != nil {
 		h.logger.Error("Agent deployment failed", logger.F("node_id", cfg.NodeID), logger.Err(err))
 		return
+	}
+	if h.onDeploySuccess != nil {
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		h.onDeploySuccess(syncCtx, cfg.NodeID)
+		syncCancel()
 	}
 	provisionNodeProxiesAfterDeploy(h.entitlementSvc, h.logger, cfg.NodeID)
 }

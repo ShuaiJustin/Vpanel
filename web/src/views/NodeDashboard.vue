@@ -300,7 +300,7 @@
                     {{ node.name }}
                   </el-link>
                   <div class="focus-node-meta">
-                    {{ node.region || "未标记地区" }} · {{ node.address }}:{{ node.port }}
+                    {{ node.region || "未标记地区" }} · {{ formatNodeEndpoint(node.address, node.port) }}<span v-if="node.ipv6_address"> · IPv6 {{ node.ipv6_address }}</span>
                   </div>
                 </div>
 
@@ -413,6 +413,8 @@
               :key="alert.id"
               class="alert-card"
               :class="`alert-card--${alert.level}`"
+              style="cursor: pointer"
+              @click="router.push(`/admin/nodes/${alert.nodeId}`)"
             >
               <div class="alert-icon-shell">
                 <el-icon>
@@ -595,6 +597,7 @@ import {
 import { useNodeStore } from "@/stores/node";
 import { useNodeGroupStore } from "@/stores/nodeGroup";
 import { nodeHealthApi } from "@/api";
+import { formatNodeEndpoint } from "@/composables/useNodePresentation";
 import { extractErrorMessage } from "@/utils/entitlement";
 
 const router = useRouter();
@@ -753,8 +756,10 @@ const highLoadNodes = computed(() =>
   rankedNodes.value.filter((node) => node.capacityLimited && node.loadPercentage >= 85),
 );
 
+const HIGH_LATENCY_THRESHOLD_MS = 500
+
 const highLatencyNodes = computed(() =>
-  rankedNodes.value.filter((node) => Number(node.latency || 0) >= 300),
+  rankedNodes.value.filter((node) => node.status === "online" && Number(node.latency || 0) >= HIGH_LATENCY_THRESHOLD_MS),
 );
 
 const focusNodes = computed(() => {
@@ -790,12 +795,14 @@ const alertItems = computed(() =>
     .flatMap((node) =>
       node.issues.map((issue, index) => ({
         id: `${node.id}-${index}-${issue.label}`,
+        nodeId: node.id,
         level: issue.level,
         message: issue.label,
         nodeName: node.name,
-        time: node.last_seen_at || node.updated_at || null,
+        time: issue.time || node.last_seen_at || node.updated_at || null,
       })),
     )
+    .sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1))
     .slice(0, 6),
 );
 
@@ -813,8 +820,12 @@ function buildNodeIssues(node, loadRatio) {
     issues.push({ level: "error", label: "Xray 未运行" });
   }
 
-  if (node.install_status === "failed") {
-    issues.push({ level: "warning", label: "自动安装失败" });
+  if (node.install_status === "failed" && node.status !== "online") {
+    issues.push({
+      level: "warning",
+      label: "自动安装失败",
+      time: node.install_finished_at || node.install_updated_at || node.updated_at || null,
+    });
   }
 
   if (node.sync_status === "failed") {
@@ -824,11 +835,12 @@ function buildNodeIssues(node, loadRatio) {
   }
 
   if (node.max_users > 0 && loadRatio >= 0.85) {
-    issues.push({ level: "warning", label: "负载偏高" });
+    issues.push({ level: "warning", label: `负载偏高 (${Math.round(loadRatio * 100)}%)` });
   }
 
-  if (Number(node.latency || 0) >= 300) {
-    issues.push({ level: "warning", label: "延迟偏高" });
+  const latencyMs = Number(node.latency || 0);
+  if (node.status === "online" && latencyMs >= HIGH_LATENCY_THRESHOLD_MS) {
+    issues.push({ level: "warning", label: `延迟偏高 (${Math.round(latencyMs)}ms)` });
   }
 
   return issues.slice(0, 3);
@@ -1209,7 +1221,7 @@ onUnmounted(() => {
 
 .highlight-chip strong {
   font-size: 20px;
-  color: #0f172a;
+  color: var(--color-text-primary, #0f172a);
 }
 
 .hero-side {

@@ -89,6 +89,7 @@
 import { computed } from "vue";
 import { Timer, Loading } from "@element-plus/icons-vue";
 import {
+  formatNodeEndpoint,
   getNodeLatencyClass,
   getNodeRegionFlag,
   getNodeRegionLabel,
@@ -127,12 +128,9 @@ const protocolLabel = computed(
   () =>
     props.node.protocol_label || getProtocolDisplayName(props.node.protocol),
 );
-const endpoint = computed(() => {
-  if (!props.node.host) return "-";
-  return props.node.port
-    ? `${props.node.host}:${props.node.port}`
-    : props.node.host;
-});
+const endpoint = computed(() =>
+  formatNodeEndpoint(props.node.host, props.node.port),
+);
 const fallbackSubtitle = computed(() =>
   [protocolLabel.value, endpoint.value !== "-" ? endpoint.value : ""]
     .filter(Boolean)

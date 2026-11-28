@@ -254,6 +254,27 @@ export const nodesApi = {
     }),
 
   /**
+   * 获取节点最近一次 IP 质量体检报告与任务状态
+   * @param {number|string} id - 节点 ID
+   * @returns {Promise<Object>}
+   */
+  getIPQuality: (id) =>
+    api.get(`/admin/nodes/${id}/ip-quality`, {
+      silent: true,
+    }),
+
+  /**
+   * 触发节点 IP 质量体检（基于 xykt/IPQuality 异步执行）
+   * @param {number|string} id - 节点 ID
+   * @param {Object} data - 检测模式（dual/ipv4/ipv6）与可选 SSH 配置
+   * @returns {Promise<Object>}
+   */
+  runIPQuality: (id, data = {}) =>
+    api.post(`/admin/nodes/${id}/ip-quality/run`, data, {
+      silent: true,
+    }),
+
+  /**
    * 启动节点内核
    * @param {number|string} id - 节点 ID
    * @returns {Promise<Object>} 队列结果

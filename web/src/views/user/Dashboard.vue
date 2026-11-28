@@ -615,7 +615,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .dashboard-page {
-  padding: 20px;
+  padding: 0;
 }
 
 /* 欢迎区域 */
@@ -868,7 +868,7 @@ onBeforeUnmount(() => {
 
 .action-label {
   font-size: 13px;
-  color: #606266;
+  color: var(--color-text-regular, #606266);
 }
 
 /* 公告列表 */

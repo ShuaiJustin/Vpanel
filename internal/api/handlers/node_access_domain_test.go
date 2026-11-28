@@ -2,15 +2,19 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
 	"v/internal/database/repository"
+	"v/internal/node"
 )
 
 func TestNodeAccessDomain(t *testing.T) {
@@ -183,6 +187,88 @@ func TestNodeDNSRejectsNonPublicAddresses(t *testing.T) {
 		_, ok := nodePublicIP(address)
 		require.False(t, ok, address)
 	}
+}
+
+func TestNodeAccessDomainDualStackCreatesAAndAAAARecords(t *testing.T) {
+	records := map[string]nodeDNSRecord{}
+	nextID := 1
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone-1":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"name":"example.com"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone-2":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"name":"newzone.org"}}`))
+		case r.Method == http.MethodGet && (r.URL.Path == "/zones/zone-1/dns_records" || r.URL.Path == "/zones/zone-2/dns_records"):
+			name := r.URL.Query().Get("name")
+			list := make([]nodeDNSRecord, 0)
+			for _, rec := range records {
+				if rec.Name == name {
+					list = append(list, rec)
+				}
+			}
+			raw, _ := json.Marshal(list)
+			_, _ = w.Write([]byte(`{"success":true,"result":` + string(raw) + `}`))
+		case r.Method == http.MethodPost && (r.URL.Path == "/zones/zone-1/dns_records" || r.URL.Path == "/zones/zone-2/dns_records"):
+			var rec nodeDNSRecord
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rec))
+			rec.ID = fmt.Sprintf("rec-%d", nextID)
+			nextID++
+			records[rec.Type+":"+rec.Name] = rec
+			_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
+		case r.Method == http.MethodPut:
+			var rec nodeDNSRecord
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rec))
+			records[rec.Type+":"+rec.Name] = rec
+			_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
+		case r.Method == http.MethodDelete:
+			id := strings.TrimPrefix(r.URL.Path, "/zones/zone-1/dns_records/")
+			for k, rec := range records {
+				if rec.ID == id {
+					delete(records, k)
+				}
+			}
+			_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	provider := &nodeDNSProvider{
+		client:  server.Client(),
+		baseURL: server.URL,
+		token:   "test-token",
+		zoneID:  "zone-1",
+		writes:  make(chan struct{}, 1),
+	}
+	n := &node.Node{ID: 7, CreatedAt: time.Unix(1700000000, 0).UTC()}
+	domain, err := provider.ensure(t.Context(), n, netip.MustParseAddr("174.137.54.229"), netip.MustParseAddr("2606:4700:4700::1111"))
+	require.NoError(t, err)
+	require.Equal(t, "node-7.example.com", domain)
+	require.Equal(t, "174.137.54.229", records["A:node-7.example.com"].Content)
+	require.Equal(t, "2606:4700:4700::1111", records["AAAA:node-7.example.com"].Content)
+
+	// Clearing secondary IPv6 removes the managed AAAA record while keeping A intact.
+	n.AccessDomain = domain
+	_, err = provider.ensure(t.Context(), n, netip.MustParseAddr("174.137.54.229"))
+	require.NoError(t, err)
+	require.Contains(t, records, "A:node-7.example.com")
+	require.NotContains(t, records, "AAAA:node-7.example.com")
+
+	// Switching Zone ID allows a panel-managed node to migrate to the new zone cleanly.
+	n.AccessDNSManaged = true
+	provider.zoneID = "zone-2"
+	migrated, err := provider.ensure(t.Context(), n, netip.MustParseAddr("174.137.54.229"))
+	require.NoError(t, err)
+	require.Equal(t, "node-7.newzone.org", migrated)
+	require.Equal(t, "174.137.54.229", records["A:node-7.newzone.org"].Content)
+
+	// Unmanaged custom domain still refuses automatic overwrite on zone migration.
+	n.AccessDNSManaged = false
+	n.AccessDomain = "custom.example.com"
+	_, err = provider.ensure(t.Context(), n, netip.MustParseAddr("174.137.54.229"))
+	require.Error(t, err)
 }
 
 func TestNodeListResolvesIPsOnRequest(t *testing.T) {

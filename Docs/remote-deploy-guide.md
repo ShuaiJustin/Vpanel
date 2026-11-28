@@ -426,16 +426,16 @@ journalctl -u vpanel-agent -f
 cat /etc/xray/config.json
 ```
 
-## 最佳实践
+## 最佳实践与安全说明
 
-1. **使用密钥认证** - 比密码更安全
-2. **限制 SSH 访问** - 只允许必要的 IP
-3. **定期更新** - 保持 Agent 和 Xray 最新
-4. **监控日志** - 及时发现问题
-5. **备份配置** - 定期备份重要配置
+1. **必须配置公网 Panel URL** - 远程部署会拦截 `localhost` / `127.0.0.1` / `::1` / `0.0.0.0` 等回环地址，请先在 **系统设置 → 服务器配置**（或 **Tunnel 隧道**）配置可公网访问的 `public_url`
+2. **使用密钥认证** - 比密码更安全；SSH 客户端仅启用现代加密与密钥交换算法，删除节点时会自动清理面板端落盘的临时私钥文件
+3. **部署日志自动脱敏** - Agent 启动失败时输出的配置检查日志会自动隐藏 `token` 字段，防止凭据泄露
+4. **限制 SSH 访问** - 只允许必要的 IP
+5. **定期更新** - 保持 Agent 和 Xray 最新
 
 ## 相关文档
 
 - [Xray 配置指南](./xray-config-guide.md)
 - [Agent 部署指南](./NODE-AGENT-GUIDE.md)
-- [快速开始](./quick-start-xray.md)
+- [生产部署检查清单](./production-checklist.md)

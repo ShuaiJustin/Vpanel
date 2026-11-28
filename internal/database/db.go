@@ -151,6 +151,9 @@ func sqliteDSN(dsn string) string {
 	pragmas := []string{
 		"busy_timeout(10000)",
 		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+		"temp_store(MEMORY)",
+		"cache_size(-32000)",
 	}
 	for _, pragma := range pragmas {
 		dsn += separator + "_pragma=" + url.QueryEscape(pragma)

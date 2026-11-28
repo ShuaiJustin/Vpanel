@@ -623,7 +623,7 @@ onMounted(() => {
 
 <style scoped>
 .nodes-page {
-  padding: 20px;
+  padding: 0;
   max-width: 1320px;
   margin: 0 auto;
 }

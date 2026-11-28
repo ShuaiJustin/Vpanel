@@ -69,7 +69,10 @@
     </el-descriptions>
 
     <div v-if="configText" class="config-preview-json">
-      <div class="config-preview-json-head">生成的 config.json</div>
+      <div class="config-preview-json-head">
+        <span>生成的 config.json</span>
+        <el-button size="small" @click="copyConfigJson">复制 JSON</el-button>
+      </div>
       <pre>{{ configText }}</pre>
     </div>
 
@@ -152,6 +155,16 @@ const loadPreview = async () => {
     loading.value = false
   }
 }
+
+const copyConfigJson = async () => {
+  if (!configText.value) return
+  try {
+    await navigator.clipboard.writeText(configText.value)
+    ElMessage.success('已复制 config.json')
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
 </script>
 
 <style scoped>
@@ -168,6 +181,9 @@ const loadPreview = async () => {
   margin-top: 16px;
 }
 .config-preview-json-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 13px;
   font-weight: 600;
   margin-bottom: 8px;

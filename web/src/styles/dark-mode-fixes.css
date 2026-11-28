@@ -288,13 +288,13 @@
   color: var(--color-text-secondary) !important;
 }
 
-/* 链接 */
+/* 链接（不使用 !important，避免覆盖导航栏与页脚自定义链接颜色） */
 .dark a {
-  color: var(--color-primary) !important;
+  color: var(--color-primary);
 }
 
 .dark a:hover {
-  color: var(--color-primary-light) !important;
+  color: var(--color-primary-light);
 }
 
 /* 分割线 */

@@ -43,7 +43,15 @@ type NodeAgentHandler struct {
 	configSyncer    *NodeConfigSyncer
 	trafficDeduper  *trafficBatchDeduper
 	ipService       *ip.Service
+	onIPv6Updated   func(ctx context.Context, nodeID int64)
 	logger          logger.Logger
+}
+
+// WithIPv6UpdatedHook registers a callback invoked when an agent reports a new
+// global IPv6 address (e.g. to sync dual-stack AAAA DNS records).
+func (h *NodeAgentHandler) WithIPv6UpdatedHook(hook func(ctx context.Context, nodeID int64)) *NodeAgentHandler {
+	h.onIPv6Updated = hook
+	return h
 }
 
 func (h *NodeAgentHandler) WithProxyRepository(repo repository.ProxyRepository) *NodeAgentHandler {
@@ -113,6 +121,7 @@ type HeartbeatRequest struct {
 	TrafficBatchID string               `json:"traffic_batch_id,omitempty"`
 	AgentVersion   string               `json:"agent_version,omitempty"`
 	AgentInstance  string               `json:"agent_instance,omitempty"`
+	IPv6Address    string               `json:"ipv6_address,omitempty"`
 }
 
 // TrafficRecord represents per-user traffic reported by the node agent.
@@ -176,6 +185,30 @@ type nodeSyncStatusUpdater interface {
 	UpdateSyncStatus(ctx context.Context, id int64, status string, syncedAt *time.Time) error
 }
 
+func (h *NodeAgentHandler) clearStaleFailedInstallStatus(ctx context.Context, nodeData *node.Node, message string) {
+	if h == nil || h.nodeRepo == nil || nodeData == nil || nodeData.InstallStatus != repository.NodeInstallStatusFailed {
+		return
+	}
+	stepsJSON := ""
+	if len(nodeData.InstallSteps) > 0 {
+		if raw, err := json.Marshal(nodeData.InstallSteps); err == nil {
+			stepsJSON = string(raw)
+		}
+	}
+	now := time.Now()
+	_ = h.nodeRepo.UpdateInstallStatus(
+		ctx,
+		nodeData.ID,
+		repository.NodeInstallStatusSuccess,
+		message,
+		stepsJSON,
+		nodeData.InstallLogs,
+		nodeData.InstallStartedAt,
+		&now,
+		&now,
+	)
+}
+
 // Register handles node registration requests.
 // POST /api/node/register
 func (h *NodeAgentHandler) Register(c *gin.Context) {
@@ -216,6 +249,9 @@ func (h *NodeAgentHandler) Register(c *gin.Context) {
 			logger.F("node_id", nodeData.ID),
 			logger.F("error", err.Error()))
 	}
+
+	// Clear stale failed install_status once the agent successfully registers.
+	h.clearStaleFailedInstallStatus(c.Request.Context(), nodeData, "Agent 已成功注册上线")
 
 	h.logger.Info("Node registered successfully",
 		logger.F("node_id", nodeData.ID),
@@ -319,6 +355,35 @@ func (h *NodeAgentHandler) Heartbeat(c *gin.Context) {
 			"error":   "Failed to persist heartbeat",
 		})
 		return
+	}
+
+	// Clear stale failed install_status once an online node reports healthy heartbeats.
+	if newStatus == repository.NodeStatusOnline {
+		h.clearStaleFailedInstallStatus(c.Request.Context(), nodeData, "Agent 已上线并正常心跳")
+	}
+
+	// Auto-record public IPv6 reported by the agent for dual-stack support.
+	if rawIPv6 := strings.Trim(strings.TrimSpace(req.IPv6Address), "[]"); rawIPv6 != "" {
+		if parsedIPv6, ok := nodePublicIP(rawIPv6); ok && parsedIPv6.Is6() {
+			normalizedIPv6 := parsedIPv6.String()
+			if normalizedIPv6 != strings.TrimSpace(nodeData.IPv6Address) && normalizedIPv6 != strings.TrimSpace(nodeData.Address) {
+				if updater, ok := h.nodeRepo.(interface {
+					UpdateIPv6Address(ctx context.Context, id int64, ipv6 string) error
+				}); ok {
+					if err := updater.UpdateIPv6Address(c.Request.Context(), nodeData.ID, normalizedIPv6); err != nil {
+						h.logger.Warn("Failed to persist auto-detected node IPv6 address",
+							logger.F("node_id", nodeData.ID),
+							logger.Err(err))
+					} else if nodeData.AccessDNSManaged && h.onIPv6Updated != nil {
+						go func(nodeID int64) {
+							syncCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+							defer cancel()
+							h.onIPv6Updated(syncCtx, nodeID)
+						}(nodeData.ID)
+					}
+				}
+			}
+		}
 	}
 
 	// Handle Xray recovery

@@ -117,7 +117,7 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 	if network := settings.GetString("network"); network != "" && network != "tcp" {
 		params.Set("type", network)
 	}
-	if sni := settings.GetString("sni"); sni != "" {
+	if sni := proxy.ResolveSNI(settings.Settings); sni != "" {
 		params.Set("sni", sni)
 	}
 	if alpn := settings.GetString("alpn"); alpn != "" {
@@ -128,6 +128,16 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 	}
 	if host := settings.GetString("host"); host != "" {
 		params.Set("host", host)
+	}
+	if strings.EqualFold(settings.GetString("network"), "grpc") {
+		if serviceName := settings.GetString("serviceName"); serviceName != "" {
+			params.Set("serviceName", serviceName)
+		}
+		if mode := settings.GetString("mode"); mode != "" {
+			params.Set("mode", mode)
+		} else {
+			params.Set("mode", "gun")
+		}
 	}
 	if fp := settings.GetString("fp"); fp != "" {
 		params.Set("fp", fp)
@@ -142,7 +152,8 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 	}
 
 	// Build link: trojan://password@host:port?params#name
-	link := fmt.Sprintf("trojan://%s@%s", url.PathEscape(password), net.JoinHostPort(server, strconv.Itoa(settings.Port)))
+	port := proxy.ResolveServerPort(settings.Port, settings.Settings)
+	link := fmt.Sprintf("trojan://%s@%s", url.PathEscape(password), net.JoinHostPort(server, strconv.Itoa(port)))
 	if len(params) > 0 {
 		link += "?" + params.Encode()
 	}

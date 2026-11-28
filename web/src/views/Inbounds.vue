@@ -12,7 +12,7 @@
               </div>
             </div>
             <div class="header-actions">
-              <el-button @click="configPreviewVisible = true">
+              <el-button v-if="canViewSystem" @click="configPreviewVisible = true">
                 生成配置预览
               </el-button>
               <el-button v-if="canManageAutoProxy" @click="openAutoProxyDialog">
@@ -36,15 +36,15 @@
 
           <div class="overview-strip">
             <div class="overview-card">
-              <span class="overview-label">当前页</span>
-              <strong class="overview-value">{{ paginatedInbounds.length }}</strong>
+              <span class="overview-label">当前匹配</span>
+              <strong class="overview-value">{{ filteredInbounds.length }}</strong>
             </div>
             <div class="overview-card">
-              <span class="overview-label">本页运行中</span>
+              <span class="overview-label">运行中</span>
               <strong class="overview-value is-success">{{ enabledInboundCount }}</strong>
             </div>
             <div class="overview-card">
-              <span class="overview-label">本页已停止</span>
+              <span class="overview-label">已停止</span>
               <strong class="overview-value is-danger">{{ disabledInboundCount }}</strong>
             </div>
             <div class="overview-card">
@@ -61,6 +61,41 @@
                 class="toolbar-search"
                 placeholder="搜索名称、节点、地址或端口"
               />
+              <el-select
+                v-model="filters.nodeId"
+                clearable
+                filterable
+                placeholder="部署节点"
+              >
+                <el-option
+                  label="未绑定节点"
+                  value="__none__"
+                />
+                <el-option
+                  v-for="node in nodeList"
+                  :key="node.id"
+                  :label="node.name"
+                  :value="String(node.id)"
+                />
+              </el-select>
+              <el-select
+                v-model="filters.owner"
+                clearable
+                placeholder="代理归属"
+              >
+                <el-option
+                  label="共享代理"
+                  value="shared"
+                />
+                <el-option
+                  label="自动分配"
+                  value="auto"
+                />
+                <el-option
+                  label="用户专属"
+                  value="user"
+                />
+              </el-select>
               <el-select
                 v-model="filters.protocol"
                 clearable
@@ -224,8 +259,35 @@
               <el-tag v-if="row.node_id" size="small" :type="getNodeSyncStatusType(getInboundNode(row)?.sync_status)">
                 {{ getNodeSyncStatusText(getInboundNode(row)?.sync_status) }}
               </el-tag>
+              <el-tag v-if="getInboundNode(row)?.ipv6_address" size="small" type="info" effect="plain">
+                双栈 IPv6
+              </el-tag>
               <span>端口：{{ row.port || '-' }}</span>
-              <span>用户：{{ getInboundClientCount(row) }}</span>
+              <el-tag size="small" :type="getInboundOwnerTagType(row)" effect="plain">
+                {{ getInboundOwnerLabel(row) }}
+              </el-tag>
+              <el-popover
+                trigger="click"
+                width="220"
+                @show="loadProxyStats(row.id)"
+              >
+                <template #reference>
+                  <el-button link type="primary" size="small">
+                    流量统计
+                  </el-button>
+                </template>
+                <div v-if="proxyStatsLoading[row.id]" style="font-size: 12px; color: var(--el-text-color-secondary)">
+                  加载中...
+                </div>
+                <div v-else-if="proxyStatsMap[row.id]" style="font-size: 12px; line-height: 1.8">
+                  <div>上传：{{ formatTraffic(proxyStatsMap[row.id].upload) }}</div>
+                  <div>下载：{{ formatTraffic(proxyStatsMap[row.id].download) }}</div>
+                  <div>总计：{{ formatTraffic(proxyStatsMap[row.id].total) }}</div>
+                </div>
+                <div v-else style="font-size: 12px; color: var(--el-text-color-secondary)">
+                  暂无流量记录
+                </div>
+              </el-popover>
             </div>
             <div
               v-if="getInboundServerDisplay(row)"
@@ -398,24 +460,11 @@
             :disabled="dialogMode === 'edit'"
           >
             <el-option
-              label="VMess"
-              value="vmess"
-            />
-            <el-option
-              label="VLESS"
-              value="vless"
-            />
-            <el-option
-              label="Trojan"
-              value="trojan"
-            />
-            <el-option
-              label="Shadowsocks"
-              value="shadowsocks"
-            />
-            <el-option
-              label="Dokodemo-Door"
-              value="dokodemo-door"
+              v-for="option in protocolOptions"
+              :key="option.value"
+              :label="isProtocolEnabledInSettings(option.value) ? option.label : `${option.label}（已在系统设置中禁用）`"
+              :value="option.value"
+              :disabled="dialogMode === 'add' && !isProtocolEnabledInSettings(option.value)"
             />
           </el-select>
         </el-form-item>
@@ -436,8 +485,9 @@
         >
           <el-select 
             v-model="inboundForm.node_id" 
-            placeholder="选择节点（可选）" 
+            placeholder="选择节点" 
             clearable
+            filterable
             style="width: 100%"
           >
             <el-option 
@@ -447,13 +497,13 @@
               :value="node.id"
             >
               <span>{{ node.name }}</span>
-              <span style="float: right; color: var(--el-text-color-secondary); font-size: 13px">
-                {{ node.address }}
+              <span style="float: right; color: var(--el-text-color-secondary); font-size: 12px">
+                {{ node.access_domain || node.address }}{{ node.ipv6_address ? ' · 双栈' : '' }} · {{ node.status === 'online' ? '在线' : '离线' }}
               </span>
             </el-option>
           </el-select>
           <div style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 4px">
-            不选择节点时，协议将在主服务器上运行
+            建议绑定到具体在线节点；选择节点时会自动带入该节点已配置的 TLS 域名。
           </div>
         </el-form-item>
         
@@ -463,7 +513,7 @@
         >
           <el-input
             v-model="inboundForm.listen"
-            placeholder="填空默认使用0.0.0.0"
+            placeholder="留空默认监听（双栈/IPv6 节点自动 ::，IPv4 节点 0.0.0.0）"
           />
         </el-form-item>
         
@@ -588,80 +638,6 @@
               随机密码
             </el-button>
           </el-form-item>
-          
-          <el-form-item
-            label="流控"
-            prop="trojan_flow"
-          >
-            <el-select
-              v-model="inboundForm.trojan_flow"
-              style="width: 100%"
-            >
-              <el-option
-                label="无流控"
-                value="none"
-              />
-              <el-option
-                label="xtls-rprx-direct"
-                value="xtls-rprx-direct"
-              />
-              <el-option
-                label="xtls-rprx-direct-udp443"
-                value="xtls-rprx-direct-udp443"
-              />
-            </el-select>
-            <div class="form-tip">
-              Trojan 的 XTLS 流控由这里决定；下方 TLS 只负责证书与 SNI。
-            </div>
-          </el-form-item>
-          
-          <el-form-item
-            label="回落"
-            prop="trojan_fallbacks"
-          >
-            <el-button
-              type="primary"
-              @click="addFallback"
-            >
-              添加回落
-            </el-button>
-            
-            <div
-              v-for="(fallback, index) in inboundForm.trojan_fallbacks"
-              :key="index"
-              class="fallback-item"
-            >
-              <el-form-item
-                label="地址"
-                style="margin-bottom: 0; margin-right: 10px; flex: 1;"
-              >
-                <el-input
-                  v-model="fallback.dest"
-                  placeholder="回落地址，例如: 127.0.0.1"
-                />
-              </el-form-item>
-              
-              <el-form-item
-                label="端口"
-                style="margin-bottom: 0; margin-right: 10px; width: 150px;"
-              >
-                <el-input-number
-                  v-model="fallback.port"
-                  :min="1"
-                  :max="65535"
-                  style="width: 100%"
-                />
-              </el-form-item>
-              
-              <el-button
-                type="danger"
-                circle
-                @click="removeFallback(index)"
-              >
-                <el-icon><Delete /></el-icon>
-              </el-button>
-            </div>
-          </el-form-item>
         </template>
         
         <!-- Shadowsocks 特有设置 -->
@@ -675,6 +651,18 @@
               style="width: 100%"
             >
               <el-option
+                label="2022-blake3-aes-128-gcm（推荐 SS-2022）"
+                value="2022-blake3-aes-128-gcm"
+              />
+              <el-option
+                label="2022-blake3-aes-256-gcm（推荐 SS-2022）"
+                value="2022-blake3-aes-256-gcm"
+              />
+              <el-option
+                label="2022-blake3-chacha20-poly1305"
+                value="2022-blake3-chacha20-poly1305"
+              />
+              <el-option
                 label="aes-256-gcm"
                 value="aes-256-gcm"
               />
@@ -683,27 +671,19 @@
                 value="aes-128-gcm"
               />
               <el-option
-                label="chacha20-poly1305"
-                value="chacha20-poly1305"
-              />
-              <el-option
                 label="chacha20-ietf-poly1305"
                 value="chacha20-ietf-poly1305"
-              />
-              <el-option
-                label="none"
-                value="none"
               />
             </el-select>
           </el-form-item>
           
           <el-form-item
-            label="密码"
+            label="密码 / 密钥"
             prop="ss_password"
           >
             <el-input
               v-model="inboundForm.ss_password"
-              placeholder="请输入密码"
+              placeholder="请输入密码（SS-2022 需对应长度的 Base64 密钥）"
             />
             <el-button 
               size="small" 
@@ -711,60 +691,35 @@
               style="margin-left: 10px" 
               @click="generateRandomPassword()"
             >
-              随机密码
+              {{ isSS2022Method(inboundForm.ss_method) ? '生成 SS-2022 密钥' : '随机密码' }}
             </el-button>
           </el-form-item>
-        </template>
-        
-        <!-- Dokodemo-Door 特有设置 -->
-        <template v-if="inboundForm.protocol === 'dokodemo-door'">
+
           <el-form-item
-            label="目标地址"
-            prop="dokodemo_address"
+            label="网络"
+            prop="network"
           >
-            <el-input
-              v-model="inboundForm.dokodemo_address"
-              placeholder="请输入目标地址"
-            />
-          </el-form-item>
-          
-          <el-form-item
-            label="目标端口"
-            prop="dokodemo_port"
-          >
-            <el-input-number 
-              v-model="inboundForm.dokodemo_port" 
-              :min="1" 
-              :max="65535" 
-              style="width: 100%" 
-              controls-position="right"
-            />
+            <el-select
+              v-model="inboundForm.network"
+              style="width: 100%"
+            >
+              <el-option
+                label="TCP+UDP"
+                value="tcp,udp"
+              />
+              <el-option
+                label="TCP"
+                value="tcp"
+              />
+              <el-option
+                label="UDP"
+                value="udp"
+              />
+            </el-select>
           </el-form-item>
         </template>
         
-        <el-form-item
-          label="网络"
-          prop="network"
-        >
-          <el-select
-            v-model="inboundForm.network"
-            style="width: 100%"
-          >
-            <el-option
-              label="TCP+UDP"
-              value="tcp+udp"
-            />
-            <el-option
-              label="TCP"
-              value="tcp"
-            />
-            <el-option
-              label="UDP"
-              value="udp"
-            />
-          </el-select>
-        </el-form-item>
-        
+        <template v-if="inboundForm.protocol !== 'shadowsocks'">
         <el-divider content-position="left">
           传输设置
         </el-divider>
@@ -777,22 +732,27 @@
             <el-option
               label="TCP"
               value="tcp"
+              :disabled="dialogMode === 'add' && !isTransportEnabledInSettings('tcp')"
             />
             <el-option
               label="WebSocket"
               value="ws"
+              :disabled="dialogMode === 'add' && !isTransportEnabledInSettings('ws')"
             />
             <el-option
               label="HTTP/2"
               value="http"
+              :disabled="dialogMode === 'add' && !isTransportEnabledInSettings('http')"
             />
             <el-option
               label="QUIC"
               value="quic"
+              :disabled="dialogMode === 'add' && !isTransportEnabledInSettings('quic')"
             />
             <el-option
               label="gRPC"
               value="grpc"
+              :disabled="dialogMode === 'add' && !isTransportEnabledInSettings('grpc')"
             />
           </el-select>
         </el-form-item>
@@ -984,9 +944,11 @@
             <el-select
               v-model="inboundForm.stream_settings.tls_settings.server_name"
               filterable
+              allow-create
+              default-first-option
               clearable
               :loading="certificatesLoading"
-              placeholder="请选择已签发证书对应的域名"
+              placeholder="选择证书域名，或输入泛域名证书覆盖的子域名（如 node-1.example.com）"
               style="width: 100%"
             >
               <el-option
@@ -998,7 +960,7 @@
               />
             </el-select>
             <div class="form-tip">
-              只能从“证书管理”中选择已签发且可用的证书域名。
+              可直接选择已签发证书；若已签发泛域名证书（如 *.example.com），可直接输入具体子域名自动匹配。
             </div>
             <div
               v-if="selectedCertificateOption"
@@ -1064,7 +1026,7 @@
           <el-form-item label="目标地址">
             <el-input
               v-model="inboundForm.stream_settings.reality_settings.dest"
-              placeholder="请输入 Reality dest，例如: www.cloudflare.com:443"
+              placeholder="请输入 Reality dest，例如: www.microsoft.com:443"
             />
             <div class="form-tip">
               这是 Reality 服务端回落目标，会写入 `realitySettings.dest`。
@@ -1082,12 +1044,30 @@
           </el-form-item>
 
           <el-form-item label="私钥">
-            <el-input
-              v-model="inboundForm.stream_settings.reality_settings.private_key"
-              type="textarea"
-              :rows="3"
-              placeholder="请输入 xray x25519 生成的 private key"
-            />
+            <div style="width: 100%">
+              <div style="margin-bottom: 8px; display: flex; gap: 8px">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="generatingRealityKeys"
+                  @click="generateRealityKeypair"
+                >
+                  一键生成 X25519 密钥对 & ShortId
+                </el-button>
+                <el-button
+                  size="small"
+                  @click="generateRandomShortId"
+                >
+                  随机 ShortId
+                </el-button>
+              </div>
+              <el-input
+                v-model="inboundForm.stream_settings.reality_settings.private_key"
+                type="textarea"
+                :rows="2"
+                placeholder="点击上方一键生成，或粘贴 xray x25519 生成的 private key"
+              />
+            </div>
             <div class="form-tip">
               保存时会根据私钥自动推导公钥，并同步到订阅导出字段。
             </div>
@@ -1151,6 +1131,7 @@
             </div>
           </el-form-item>
         </template>
+        </template>
         
         <el-divider content-position="left">
           高级设置
@@ -1189,10 +1170,6 @@
             </div>
           </div>
         </el-form-item>
-        
-        <el-form-item label="嗅探">
-          <el-switch v-model="inboundForm.sniffing.enabled" />
-        </el-form-item>
       </el-form>
       
       <template #footer>
@@ -1215,7 +1192,7 @@
     <el-dialog
       v-model="qrCodeDialogVisible"
       title="分享二维码"
-      width="350px"
+      width="380px"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -1225,7 +1202,7 @@
           class="qrcode"
         />
         <div class="protocol-name">
-          {{ currentQrCodeInfo?.protocol.toUpperCase() }}
+          {{ currentQrCodeInfo?.protocol?.toUpperCase() || '' }}
         </div>
         <div class="remark">
           {{ currentQrCodeInfo?.remark }}
@@ -1234,6 +1211,11 @@
       
       <template #footer>
         <div style="text-align: center">
+          <el-button
+            @click="copyCurrentQrLink"
+          >
+            复制链接
+          </el-button>
           <el-button
             type="primary"
             @click="downloadQrCode"
@@ -1269,6 +1251,7 @@ const router = useRouter()
 const userStore = useUserStore()
 const canManageProxies = computed(() => userStore.can('proxy:write'))
 const canManageAutoProxy = computed(() => userStore.can('system:write'))
+const canViewSystem = computed(() => userStore.can('system:read'))
 
 // 数据表格
 const loading = ref(false)
@@ -1280,8 +1263,17 @@ const inboundsTableRef = ref(null)
 const configPreviewVisible = ref(false)
 const batchLoading = ref('')
 const selectedInboundIds = ref([])
+const generatingRealityKeys = ref(false)
+const proxyStatsMap = reactive({})
+const proxyStatsLoading = reactive({})
+const protocolSettings = reactive({
+  protocols: {},
+  transports: {}
+})
 const filters = reactive({
   keyword: '',
+  nodeId: '',
+  owner: '',
   protocol: '',
   status: ''
 })
@@ -1409,12 +1401,55 @@ const formatProtocolLabel = (value) => {
   return labelMap[protocol] || (protocol ? protocol.toUpperCase() : '-')
 }
 const protocolOptions = [
-  { label: 'VMess', value: 'vmess' },
   { label: 'VLESS', value: 'vless' },
+  { label: 'VMess', value: 'vmess' },
   { label: 'Trojan', value: 'trojan' },
-  { label: 'Shadowsocks', value: 'shadowsocks' },
-  { label: 'Dokodemo', value: 'dokodemo-door' }
+  { label: 'Shadowsocks', value: 'shadowsocks' }
 ]
+const isProtocolEnabledInSettings = (protocol) => {
+  const key = normalizeProtocol(protocol)
+  if (!key || !Object.keys(protocolSettings.protocols).length) return true
+  return protocolSettings.protocols[key] !== false
+}
+const isTransportEnabledInSettings = (transport) => {
+  const key = normalizeStringValue(transport).toLowerCase()
+  const mappedKey = key === 'http' ? 'http2' : key
+  if (!mappedKey || !Object.keys(protocolSettings.transports).length) return true
+  return protocolSettings.transports[mappedKey] !== false
+}
+const isSS2022Method = (method) => String(method || '').startsWith('2022-blake3-')
+const loadProtocolSettings = async () => {
+  if (!canViewSystem.value) return
+  try {
+    const response = await api.get('/settings/protocols', { silent: true })
+    const data = unwrapApiData(response) || {}
+    if (data.protocols && typeof data.protocols === 'object') {
+      Object.assign(protocolSettings.protocols, data.protocols)
+    }
+    if (data.transports && typeof data.transports === 'object') {
+      Object.assign(protocolSettings.transports, data.transports)
+    }
+  } catch (error) {
+    console.warn('加载协议管理开关失败:', error)
+  }
+}
+const loadProxyStats = async (proxyId) => {
+  if (!proxyId || proxyStatsLoading[proxyId]) return
+  proxyStatsLoading[proxyId] = true
+  try {
+    const response = await api.get(`/proxies/${proxyId}/stats`, { silent: true })
+    const data = unwrapApiData(response)
+    proxyStatsMap[proxyId] = {
+      upload: Number(data?.upload || 0),
+      download: Number(data?.download || 0),
+      total: Number(data?.total || 0)
+    }
+  } catch {
+    proxyStatsMap[proxyId] = null
+  } finally {
+    proxyStatsLoading[proxyId] = false
+  }
+}
 const normalizeAutoProxyPriority = (priority = []) => {
   const allowed = new Set(defaultAutoProxyPriority)
   const seen = new Set()
@@ -1545,11 +1580,14 @@ const normalizeShareHost = (rawValue) => {
   const value = normalizeStringValue(rawValue)
   if (!value) return ''
 
+  const stripBrackets = (host) => (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host)
   try {
-    const normalized = value.includes('://') ? new URL(value).hostname : new URL(`https://${value}`).hostname
-    return invalidShareHosts.has(normalized.toLowerCase()) ? '' : normalized
+    const parsed = value.includes('://') ? new URL(value).hostname : new URL(`https://${value}`).hostname
+    const bare = stripBrackets(parsed)
+    return invalidShareHosts.has(bare.toLowerCase()) ? '' : bare
   } catch {
-    return invalidShareHosts.has(value.toLowerCase()) ? '' : value
+    const bare = stripBrackets(value)
+    return invalidShareHosts.has(bare.toLowerCase()) ? '' : bare
   }
 }
 const encodeBase64UTF8 = (value) => {
@@ -1583,6 +1621,20 @@ const getNodeAddressByID = nodeID => {
   return normalizeShareHost(node?.access_domain || node?.address)
 }
 const getInboundName = (row = {}) => normalizeStringValue(row.remark || row.name) || `代理 #${row.id ?? '-'}`
+const isAutoProvisionedInbound = (row = {}) => {
+  const remark = normalizeStringValue(row.remark).toLowerCase()
+  return remark === 'auto provisioned' || remark === 'auto-provisioned'
+}
+const getInboundOwnerLabel = (row = {}) => {
+  if (!row.user_id || Number(row.user_id) === 0) return '共享代理'
+  if (isAutoProvisionedInbound(row)) return `自动分配 · 用户 #${row.user_id}`
+  return `用户 #${row.user_id}`
+}
+const getInboundOwnerTagType = (row = {}) => {
+  if (!row.user_id || Number(row.user_id) === 0) return 'success'
+  if (isAutoProvisionedInbound(row)) return 'info'
+  return 'warning'
+}
 const getInboundClientCount = (row = {}) => {
   const value = Number(row.clientCount ?? row.client_count ?? 0)
   return Number.isFinite(value) ? value : 0
@@ -1628,6 +1680,21 @@ const filteredInbounds = computed(() => {
   const keyword = normalizeStringValue(filters.keyword).toLowerCase()
 
   return inbounds.value.filter((row) => {
+    if (filters.nodeId === '__none__' && row.node_id) {
+      return false
+    }
+    if (filters.nodeId && filters.nodeId !== '__none__' && String(row.node_id || '') !== filters.nodeId) {
+      return false
+    }
+    if (filters.owner === 'shared' && Number(row.user_id || 0) !== 0) {
+      return false
+    }
+    if (filters.owner === 'auto' && !isAutoProvisionedInbound(row)) {
+      return false
+    }
+    if (filters.owner === 'user' && (Number(row.user_id || 0) === 0 || isAutoProvisionedInbound(row))) {
+      return false
+    }
     if (filters.protocol && normalizeProtocol(row.protocol) !== filters.protocol) {
       return false
     }
@@ -1649,6 +1716,7 @@ const filteredInbounds = computed(() => {
       formatProtocolLabel(row.protocol),
       getInboundNodeLabel(row),
       getInboundServerDisplay(row),
+      getInboundOwnerLabel(row),
       row.created_at_display,
       row.expires_at_display,
       String(row.port ?? ''),
@@ -1662,17 +1730,27 @@ const paginatedInbounds = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredInbounds.value.slice(start, start + pageSize.value)
 })
-const enabledInboundCount = computed(() => paginatedInbounds.value.filter((item) => item.enable).length)
-const disabledInboundCount = computed(() => paginatedInbounds.value.length - enabledInboundCount.value)
+const enabledInboundCount = computed(() => filteredInbounds.value.filter((item) => item.enable).length)
+const disabledInboundCount = computed(() => filteredInbounds.value.length - enabledInboundCount.value)
 const hasActiveFilters = computed(() => Boolean(
-  normalizeStringValue(filters.keyword) || filters.protocol || filters.status
+  normalizeStringValue(filters.keyword) || filters.nodeId || filters.owner || filters.protocol || filters.status
 ))
 const availableCertificateOptions = computed(() => certificates.value)
 const firstAvailableCertificateOption = computed(() => availableCertificateOptions.value.find((cert) => !cert.disabled) || null)
+const findMatchingCertificate = (domain) => {
+  const normalized = normalizeStringValue(domain).toLowerCase()
+  if (!normalized) return null
+  const exact = certificates.value.find((cert) => cert.domain.toLowerCase() === normalized)
+  if (exact) return exact
+  const dotIdx = normalized.indexOf('.')
+  if (dotIdx > 0) {
+    const wildcard = `*.${normalized.slice(dotIdx + 1)}`
+    return certificates.value.find((cert) => cert.domain.toLowerCase() === wildcard && !cert.disabled) || null
+  }
+  return null
+}
 const selectedCertificateOption = computed(() => {
-  const selectedDomain = normalizeStringValue(inboundForm.stream_settings.tls_settings.server_name)
-  if (!selectedDomain) return null
-  return certificates.value.find((cert) => cert.domain === selectedDomain) || null
+  return findMatchingCertificate(inboundForm.stream_settings.tls_settings.server_name)
 })
 const getCertificateOptionLabel = (cert) => {
   if (!cert) return ''
@@ -1743,6 +1821,17 @@ const securityMode = computed({
     }
     if (value === 'reality' && supportsReality.value) {
       inboundForm.stream_settings.security = 'reality'
+      if (dialogMode.value === 'add') {
+        const rs = inboundForm.stream_settings.reality_settings
+        if (!normalizeStringValue(rs.dest)) rs.dest = 'www.microsoft.com:443'
+        if (!normalizeStringValue(rs.server_names)) rs.server_names = 'www.microsoft.com'
+        if (inboundForm.stream_settings.network === 'tcp' && (!inboundForm.vless_flow || inboundForm.vless_flow === 'none')) {
+          inboundForm.vless_flow = 'xtls-rprx-vision'
+        }
+        if (!normalizeStringValue(inboundForm.stream_settings.client_settings.fingerprint)) {
+          inboundForm.stream_settings.client_settings.fingerprint = 'chrome'
+        }
+      }
       return
     }
     inboundForm.stream_settings.security = ''
@@ -1826,8 +1915,32 @@ const validateTrojanForm = () => {
 }
 
 // 监听协议变化
-watch(() => inboundForm.protocol, () => {
-  validateTrojanForm();
+watch(() => inboundForm.protocol, (nextProtocol) => {
+  validateTrojanForm()
+  if (dialogMode.value !== 'add') return
+  if (nextProtocol === 'vmess' && !inboundForm.vmess_id) {
+    inboundForm.vmess_id = generateUUID()
+  } else if (nextProtocol === 'vless' && !inboundForm.vless_id) {
+    inboundForm.vless_id = generateUUID()
+  } else if (nextProtocol === 'trojan' && !inboundForm.trojan_password) {
+    inboundForm.trojan_password = generateRandomPassword()
+  } else if (nextProtocol === 'shadowsocks' && !inboundForm.ss_password) {
+    inboundForm.ss_password = generateRandomPassword()
+  }
+})
+
+// 监听部署节点变化：添加模式下自动带入节点绑定的 TLS 域名或证书
+watch(() => inboundForm.node_id, (nodeId) => {
+  if (dialogMode.value !== 'add' || !nodeId) return
+  const node = nodesByID.value.get(String(nodeId))
+  if (!node) return
+  if (node.tls_enabled && inboundForm.protocol !== 'shadowsocks' && !realitySettingsEnabled.value) {
+    inboundForm.stream_settings.security = 'tls'
+  }
+  const preferredDomain = normalizeStringValue(node.tls_domain || node.access_domain)
+  if (preferredDomain && tlsSettingsEnabled.value && findMatchingCertificate(preferredDomain)) {
+    inboundForm.stream_settings.tls_settings.server_name = preferredDomain
+  }
 })
 
 // 分页相关
@@ -1881,6 +1994,8 @@ const handleSelectionChange = (rows) => {
 
 const resetFilters = () => {
   filters.keyword = ''
+  filters.nodeId = ''
+  filters.owner = ''
   filters.protocol = ''
   filters.status = ''
 }
@@ -1916,10 +2031,10 @@ const runBatchOperation = async (operation) => {
     await api.post('/proxies/batch', {
       ids: selectedInboundIds.value,
       operation
-    })
+    }, { silent: true })
     ElMessage.success(`批量${actionText}成功`)
     await clearSelectionState()
-    await loadInbounds()
+    await Promise.all([loadInbounds(), loadNodes()])
   } catch (error) {
     console.error(`Failed to batch ${operation} inbounds:`, error)
     ElMessage.error(`批量${actionText}失败: ${extractErrorMessage(error) || '未知错误'}`)
@@ -1970,8 +2085,11 @@ const consumeRoutePreset = async () => {
 // 初始化
 onMounted(() => {
   loadInbounds()
-  loadNodes()
-  loadCertificates()
+  if (canViewSystem.value) {
+    loadNodes()
+    loadCertificates()
+    loadProtocolSettings()
+  }
 })
 
 watch(() => [route.query.create, route.query.tls_domain], () => {
@@ -2014,20 +2132,27 @@ const loadNodes = async () => {
 }
 
 const loadCertificates = async () => {
+  if (!canViewSystem.value) return
   certificatesLoading.value = true
   try {
     const response = await api.get('/certificates', {
       params: {
         limit: 1000,
         offset: 0
-      }
+      },
+      silent: true
     })
     const normalized = normalizeCertificatesResponse(unwrapApiData(response))
+    const now = Date.now()
     certificates.value = normalized
       .map((cert) => {
         const status = normalizeStringValue(cert.status || '').toLowerCase()
-        const isUsable = !['expired', 'failed', 'pending'].includes(status)
+        const rawExpire = cert.expires_at || cert.expiresAt
+        const expireMs = rawExpire ? new Date(rawExpire).getTime() : NaN
+        const isExpiredByTime = Number.isFinite(expireMs) && expireMs <= now
+        const isUsable = !['expired', 'failed', 'pending'].includes(status) && !isExpiredByTime
         const statusLabelMap = {
+          active: '有效',
           valid: '有效',
           expiring: '即将过期',
           expired: '已过期',
@@ -2037,9 +2162,9 @@ const loadCertificates = async () => {
         return {
           ...cert,
           domain: normalizeStringValue(cert.domain),
-          expireDate: formatCertificateDate(cert.expires_at || cert.expiresAt),
-          status,
-          statusLabel: statusLabelMap[status] || '',
+          expireDate: formatCertificateDate(rawExpire),
+          status: isExpiredByTime ? 'expired' : status,
+          statusLabel: isExpiredByTime ? '已过期' : (statusLabelMap[status] || ''),
           disabled: !isUsable
         }
       })
@@ -2163,6 +2288,11 @@ function openAddInboundDialog() {
   loadCertificates()
   // 重置表单
   resetInboundForm()
+  // 优先选择系统设置中已启用的第一个协议
+  const firstEnabled = protocolOptions.find((opt) => isProtocolEnabledInSettings(opt.value))
+  if (firstEnabled) {
+    inboundForm.protocol = firstEnabled.value
+  }
   // 设置默认端口
   inboundForm.port = generateRandomPort()
   
@@ -2172,13 +2302,14 @@ function openAddInboundDialog() {
   } else if (inboundForm.protocol === 'vless') {
     inboundForm.vless_id = generateUUID()
   } else if (inboundForm.protocol === 'trojan') {
-    inboundForm.trojan_password = generateRandomPassword();
-    // 确保TLS启用
+    inboundForm.trojan_password = generateRandomPassword()
     tlsEnabled.value = true
+  } else if (inboundForm.protocol === 'shadowsocks') {
+    inboundForm.ss_password = generateRandomPassword()
   }
   
   // 验证表单
-  validateTrojanForm();
+  validateTrojanForm()
   selectDefaultCertificateDomain()
   addInboundDialogVisible.value = true
 }
@@ -2202,9 +2333,11 @@ const normalizeProxyToInboundForm = (proxyData = {}) => {
   form.remark = proxyData.name || proxyData.remark || ''
   form.enable = proxyData.enabled ?? true
   form.protocol = proxyData.protocol || form.protocol
-  form.listen = proxyData.host || ''
+  form.listen = proxyData.listen || ''
   form.port = proxyData.port || null
   form.node_id = proxyData.node_id ?? null
+  form._initial_node_id = proxyData.node_id ?? null
+  form._initial_listen = proxyData.listen || ''
   form.traffic_limit = Number(proxyData.traffic_limit || 0)
   form.traffic_limit_source = proxyData.traffic_limit_source || ''
   form.traffic_limit_source_label = getExpirySourceLabel(proxyData.traffic_limit_source)
@@ -2430,6 +2563,11 @@ const buildRealityPayload = () => {
   if (!privateKey) {
     throw new Error('Reality 需要填写私钥')
   }
+  for (const sid of shortIds) {
+    if (!/^[0-9a-fA-F]{0,16}$/.test(sid) || sid.length % 2 !== 0) {
+      throw new Error(`Reality Short ID "${sid}" 必须是偶数长度的 16 进制字符（最多 16 位）`)
+    }
+  }
 
   return {
     security: 'reality',
@@ -2450,46 +2588,62 @@ const buildRealityPayload = () => {
 }
 
 const buildProxyPayload = () => {
+  const isEdit = dialogMode.value === 'edit' && inboundForm.id
+  const listenValue = normalizeStringValue(inboundForm.listen)
   const payload = {
     name: normalizeStringValue(inboundForm.remark),
     protocol: inboundForm.protocol,
     port: inboundForm.port,
-    host: normalizeStringValue(inboundForm.listen),
-    node_id: inboundForm.node_id,
+    host: listenValue,
+    node_id: inboundForm.node_id || null,
     enabled: inboundForm.enable,
     remark: normalizeStringValue(inboundForm.remark),
     settings: {}
   }
+  if (isEdit && !inboundForm.node_id && inboundForm._initial_node_id) {
+    payload.clear_node = true
+  }
+  if (isEdit && !listenValue && inboundForm._initial_listen) {
+    payload.clear_host = true
+  }
 
-  const tlsPayload = buildTLSCertificatePayload()
-  const realityPayload = buildRealityPayload()
-  const clientSecurityPayload = buildClientSecurityPayload()
-  const transportPayload = buildTransportPayload()
+  const isSS = inboundForm.protocol === 'shadowsocks'
+  const tlsPayload = isSS ? {} : buildTLSCertificatePayload()
+  const realityPayload = isSS ? {} : buildRealityPayload()
+  const clientSecurityPayload = isSS ? {} : buildClientSecurityPayload()
+  const transportPayload = isSS ? {} : buildTransportPayload()
 
   switch (inboundForm.protocol) {
     case 'trojan':
       payload.settings = {
         password: inboundForm.trojan_password,
-        flow: inboundForm.trojan_flow === 'none' ? '' : inboundForm.trojan_flow,
         ...transportPayload,
         ...clientSecurityPayload,
         tls: true,
-        fallbacks: inboundForm.trojan_fallbacks,
         ...tlsPayload
       }
       break
-    case 'vless':
+    case 'vless': {
+      const flow = inboundForm.vless_flow === 'none' ? '' : inboundForm.vless_flow
+      const security = realitySettingsEnabled.value ? 'reality' : (tlsSettingsEnabled.value ? 'tls' : 'none')
+      const network = inboundForm.stream_settings.network || 'tcp'
+      if (flow && flow.startsWith('xtls-rprx-vision')) {
+        if (network !== 'tcp' || (security !== 'tls' && security !== 'reality')) {
+          throw new Error('xtls-rprx-vision 流控仅支持 TCP + TLS 或 Reality')
+        }
+      }
       payload.settings = {
         uuid: inboundForm.vless_id,
-        flow: inboundForm.vless_flow === 'none' ? '' : inboundForm.vless_flow,
+        flow,
         ...transportPayload,
         ...clientSecurityPayload,
         ...(realitySettingsEnabled.value ? realityPayload : {
-          security: tlsSettingsEnabled.value ? 'tls' : 'none',
+          security,
           ...tlsPayload
         })
       }
       break
+    }
     case 'vmess':
       payload.settings = {
         uuid: inboundForm.vmess_id,
@@ -2505,16 +2659,7 @@ const buildProxyPayload = () => {
       payload.settings = {
         method: inboundForm.ss_method,
         password: inboundForm.ss_password,
-        network: inboundForm.network || 'tcp,udp',
-        ...transportPayload,
-        ...(tlsSettingsEnabled.value ? tlsPayload : {})
-      }
-      break
-    case 'dokodemo-door':
-      payload.settings = {
-        address: inboundForm.dokodemo_address,
-        port: inboundForm.dokodemo_port,
-        network: inboundForm.network || 'tcp+udp'
+        network: String(inboundForm.network || 'tcp,udp').replace('+', ',')
       }
       break
     default:
@@ -2553,26 +2698,29 @@ const saveInbound = async () => {
     if (!valid) return
     
     submitting.value = true
+    const isEdit = dialogMode.value === 'edit' && inboundForm.id
     try {
       const submittingData = buildProxyPayload()
-      const isEdit = dialogMode.value === 'edit' && inboundForm.id
       const response = isEdit
-        ? await api.put(`/proxies/${inboundForm.id}`, submittingData)
-        : await api.post('/proxies', submittingData)
+        ? await api.put(`/proxies/${inboundForm.id}`, submittingData, { silent: true })
+        : await api.post('/proxies', submittingData, { silent: true })
       const result = unwrapApiData(response)
 
       if (result?.id || result?.port || result?.name) {
         ElMessage.success(submittingData.node_id
           ? '配置已保存，请查看节点同步状态'
-          : isEdit ? '更新入站成功' : '添加入站成功')
+          : isEdit ? '更新代理成功' : '添加代理成功')
         addInboundDialogVisible.value = false
         await Promise.all([loadInbounds(), loadNodes()])
       } else {
-        ElMessage.error(result?.message || (isEdit ? '更新入站失败' : '添加入站失败'))
+        ElMessage.error(result?.message || (isEdit ? '更新代理失败' : '添加代理失败'))
       }
     } catch (error) {
       console.error('Failed to save inbound:', error)
-      ElMessage.error(`添加入站失败: ${extractErrorMessage(error) || '未知错误'}`)
+      const conflictName = error?.response?.data?.details?.conflicting_proxy_name || error?.details?.conflicting_proxy_name
+      const baseMsg = extractErrorMessage(error) || '未知错误'
+      const detailMsg = conflictName ? `${baseMsg}（冲突代理：${conflictName}）` : baseMsg
+      ElMessage.error(`${isEdit ? '更新代理失败' : '添加代理失败'}: ${detailMsg}`)
     } finally {
       submitting.value = false
     }
@@ -2611,17 +2759,20 @@ const toggleStatus = (row) => {
     type: 'warning'
   }).then(async () => {
     try {
-      const response = await api.post(`/proxies/${row.id}/toggle`)
+      const response = await api.post(`/proxies/${row.id}/toggle`, null, { silent: true })
       const result = unwrapApiData(response)
       if (typeof result?.enabled === 'boolean') {
         row.enable = result.enabled
-        ElMessage.success(`${action}入站成功`)
+        ElMessage.success(`${action}代理成功`)
+        if (row.node_id) {
+          loadNodes()
+        }
       } else {
-        ElMessage.error(result?.message || `${action}入站失败`)
+        ElMessage.error(result?.message || `${action}代理失败`)
       }
     } catch (error) {
       console.error(`Failed to ${action} inbound:`, error)
-      ElMessage.error(`${action}入站失败: ${extractErrorMessage(error) || '未知错误'}`)
+      ElMessage.error(`${action}代理失败: ${extractErrorMessage(error) || '未知错误'}`)
     }
   }).catch(() => {
     // 取消操作
@@ -2748,15 +2899,27 @@ const getLocalGeneratedLink = (row) => {
     case 'vless':
       {
         if (!settings.uuid) {
-          ElMessage.warning('该入站缺少 UUID 凭据，无法生成分享链接')
+          ElMessage.warning('该代理缺少 UUID 凭据，无法生成分享链接')
           return ''
         }
         const params = new URLSearchParams()
+        const network = getSettingString(settings, 'network') || 'tcp'
         params.set('encryption', 'none')
         params.set('security', getSettingString(settings, 'security') || 'none')
-        params.set('type', getSettingString(settings, 'network') || 'tcp')
+        params.set('type', network)
         const sni = getSettingString(settings, 'sni', 'server_name')
         if (sni) params.set('sni', sni)
+        const host = getSettingString(settings, 'host')
+        if (host) params.set('host', host)
+        const path = getSettingString(settings, 'path')
+        if (path) params.set('path', path)
+        if (network === 'grpc') {
+          const serviceName = getSettingString(settings, 'serviceName')
+          if (serviceName) params.set('serviceName', serviceName)
+          params.set('mode', getSettingString(settings, 'mode') || 'gun')
+        }
+        const alpn = getSettingString(settings, 'alpn')
+        if (alpn) params.set('alpn', alpn)
         const flow = getSettingString(settings, 'flow')
         if (flow) params.set('flow', flow)
         const pbk = getSettingString(settings, 'pbk', 'publicKey')
@@ -2772,10 +2935,11 @@ const getLocalGeneratedLink = (row) => {
     case 'trojan':
       {
         if (!settings.password) {
-          ElMessage.warning('该入站缺少密码凭据，无法生成分享链接')
+          ElMessage.warning('该代理缺少密码凭据，无法生成分享链接')
           return ''
         }
         const password = settings.password
+        const network = getSettingString(settings, 'network') || 'tcp'
         let sni = fallbackServer
         if (getSettingString(settings, 'sni', 'server_name')) {
           sni = getSettingString(settings, 'sni', 'server_name')
@@ -2785,12 +2949,35 @@ const getLocalGeneratedLink = (row) => {
         const params = new URLSearchParams()
         params.set('security', getSettingString(settings, 'security') || 'tls')
         params.set('sni', sni)
+        if (network !== 'tcp') {
+          params.set('type', network)
+          const host = getSettingString(settings, 'host')
+          if (host) params.set('host', host)
+          const path = getSettingString(settings, 'path')
+          if (path) params.set('path', path)
+          if (network === 'grpc') {
+            const serviceName = getSettingString(settings, 'serviceName')
+            if (serviceName) params.set('serviceName', serviceName)
+            params.set('mode', getSettingString(settings, 'mode') || 'gun')
+          }
+        }
         const alpn = getSettingString(settings, 'alpn')
         if (alpn) params.set('alpn', alpn)
         const fp = getSettingString(settings, 'fp', 'fingerprint')
         if (fp) params.set('fp', fp)
         if (settings.allowInsecure === true) params.set('allowInsecure', '1')
         link = `trojan://${encodeURIComponent(password)}@${linkHost}:${port}?${params.toString()}#${encodeURIComponent(row.remark)}`
+      }
+      break;
+    case 'shadowsocks':
+      {
+        if (!settings.password) {
+          ElMessage.warning('该代理缺少密码凭据，无法生成分享链接')
+          return ''
+        }
+        const method = getSettingString(settings, 'method') || 'aes-256-gcm'
+        const userinfo = encodeBase64UTF8(`${method}:${settings.password}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        link = `ss://${userinfo}@${linkHost}:${port}#${encodeURIComponent(row.remark)}`
       }
       break;
     default:
@@ -2800,14 +2987,35 @@ const getLocalGeneratedLink = (row) => {
   return link
 }
 
-// 生成随机密码
+const randomBytesBase64 = (byteLen) => {
+  const bytes = new Uint8Array(byteLen)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < byteLen; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  let binary = ''
+  bytes.forEach((b) => { binary += String.fromCharCode(b) })
+  return window.btoa(binary)
+}
+
+// 生成随机密码 / SS-2022 Base64 密钥
 const generateRandomPassword = () => {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
   let result = ''
-  const length = 16
-  
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length))
+  if (inboundForm.protocol === 'shadowsocks' && isSS2022Method(inboundForm.ss_method)) {
+    const keyBytes = inboundForm.ss_method === '2022-blake3-aes-128-gcm' ? 16 : 32
+    result = randomBytesBase64(keyBytes)
+  } else {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    const length = 16
+    const bytes = new Uint8Array(length)
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(bytes)
+    }
+    for (let i = 0; i < length; i++) {
+      const idx = bytes[i] ? bytes[i] % chars.length : Math.floor(Math.random() * chars.length)
+      result += chars.charAt(idx)
+    }
   }
   
   if (inboundForm.protocol === 'shadowsocks') {
@@ -2816,17 +3024,69 @@ const generateRandomPassword = () => {
     inboundForm.trojan_password = result
   }
   
-  return result;
+  return result
 }
 
-// 生成随机端口
+const generateRandomShortId = () => {
+  const bytes = new Uint8Array(8)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  const shortId = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  inboundForm.stream_settings.reality_settings.short_ids = shortId
+  return shortId
+}
+
+const generateRealityKeypair = async () => {
+  generatingRealityKeys.value = true
+  try {
+    const response = await api.post('/proxies/reality-keypair', null, { silent: true })
+    const data = unwrapApiData(response)
+    if (!data?.private_key) {
+      throw new Error('服务端未返回私钥')
+    }
+    inboundForm.stream_settings.reality_settings.private_key = data.private_key
+    inboundForm.stream_settings.reality_settings.public_key = data.public_key || ''
+    if (!normalizeStringValue(inboundForm.stream_settings.reality_settings.short_ids) && data.short_id) {
+      inboundForm.stream_settings.reality_settings.short_ids = data.short_id
+    }
+    ElMessage.success('已生成 X25519 密钥对')
+  } catch (error) {
+    ElMessage.error(`生成 Reality 密钥对失败: ${extractErrorMessage(error) || '未知错误'}`)
+  } finally {
+    generatingRealityKeys.value = false
+  }
+}
+
+const copyCurrentQrLink = async () => {
+  if (!currentQrCodeLink.value) return
+  try {
+    await navigator.clipboard.writeText(currentQrCodeLink.value)
+    ElMessage.success('已复制分享链接')
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
+
+// 生成随机端口（避开已有代理端口与 Xray 内部 API 端口段）
 const generateRandomPort = () => {
-  // 生成10000-60000之间的随机端口
+  const used = new Set(inbounds.value.map((item) => Number(item.port)).filter(Boolean))
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const candidate = Math.floor(Math.random() * 50000) + 10000
+    if (!used.has(candidate) && (candidate < 63000 || candidate > 65047)) {
+      return candidate
+    }
+  }
   return Math.floor(Math.random() * 50000) + 10000
 }
 
 // 生成UUID
 const generateUUID = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
     const r = Math.random() * 16 | 0
     const v = c === 'x' ? r : (r & 0x3 | 0x8)
@@ -3017,7 +3277,7 @@ const downloadQrCode = async () => {
 .priority-index {
   width: 76px;
   flex: 0 0 auto;
-  color: #606266;
+  color: var(--color-text-regular, #606266);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -3087,16 +3347,18 @@ const downloadQrCode = async () => {
 .toolbar-filters {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .toolbar-filters .el-select {
-  width: 140px;
+  width: 124px;
 }
 
 .toolbar-search {
-  width: 280px;
+  width: 220px;
+  flex: 1 1 200px;
+  max-width: 240px;
 }
 
 .toolbar-actions {
@@ -3519,14 +3781,27 @@ const downloadQrCode = async () => {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .toolbar-filters,
+  .toolbar-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
   .toolbar-actions {
     width: 100%;
   }
 
-  .toolbar-search,
-  .toolbar-filters .el-select {
+  .toolbar-search {
+    grid-column: 1 / -1;
     width: 100%;
+    max-width: none;
+  }
+
+  .toolbar-filters .el-select,
+  .toolbar-filters > .el-button {
+    width: 100%;
+    margin-left: 0;
   }
 
   :deep(.inbounds-table .cell) {

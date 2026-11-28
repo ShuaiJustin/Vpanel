@@ -30,7 +30,9 @@
 
 ### 运维功能
 - 📝 **操作审计** - 完整的操作日志记录
-- 🔐 **安全控制** - IP 限制、JWT 认证、CSRF 保护
+- 🔐 **安全控制** - IP 限制、JWT 认证、CSRF 保护、HTTP Basic Auth、第三方 OAuth 登录（GitHub / Discord / OIDC / LinuxDO / 企业微信）
+- 🚇 **Cloudflare Tunnel** - 内置 Tunnel 配置、连通性探测（`CF-Ray` 校验）、公网地址与 CORS 自动联动，支持 Docker Sidecar 一键启用
+- 🔔 **实时告警** - 支持 SMTP 邮件与 Telegram Bot 运维告警（节点上下线、流量、证书、异常 IP）
 - 🔄 **自动备份** - 数据库定期备份，可配置保留策略
 - 📡 **Agent 管理** - 远程 Agent 自动更新、SSH 配置管理
 

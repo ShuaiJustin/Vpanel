@@ -555,6 +555,31 @@ func (s *Service) GetUserEnabledProxies(ctx context.Context, userID int64) ([]*r
 		return nil, err
 	}
 
+	// Batch-load referenced nodes once to avoid N+1 node queries.
+	nodesByID := make(map[int64]*repository.Node)
+	if s.nodeRepo != nil {
+		nodeIDSet := make(map[int64]struct{})
+		nodeIDs := make([]int64, 0)
+		for _, proxy := range proxies {
+			if proxy != nil && proxy.Enabled && proxy.NodeID != nil && *proxy.NodeID > 0 {
+				if _, exists := nodeIDSet[*proxy.NodeID]; !exists {
+					nodeIDSet[*proxy.NodeID] = struct{}{}
+					nodeIDs = append(nodeIDs, *proxy.NodeID)
+				}
+			}
+		}
+		if len(nodeIDs) > 0 {
+			loadedNodes, nodeErr := s.nodeRepo.GetByIDs(ctx, nodeIDs)
+			if nodeErr == nil {
+				for _, n := range loadedNodes {
+					if n != nil {
+						nodesByID[n.ID] = n
+					}
+				}
+			}
+		}
+	}
+
 	// Filter to only enabled proxies
 	var enabledProxies []*repository.Proxy
 	for _, proxy := range proxies {
@@ -565,10 +590,14 @@ func (s *Service) GetUserEnabledProxies(ctx context.Context, userID int64) ([]*r
 		settingsCopy := cloneSubscriptionProxySettings(proxy.Settings)
 		var nodeModel *repository.Node
 		if proxy.NodeID != nil && *proxy.NodeID > 0 && s.nodeRepo != nil {
-			var nodeErr error
-			nodeModel, nodeErr = s.nodeRepo.GetByID(ctx, *proxy.NodeID)
-			if nodeErr != nil {
-				continue
+			if cached, ok := nodesByID[*proxy.NodeID]; ok {
+				nodeModel = cached
+			} else {
+				var nodeErr error
+				nodeModel, nodeErr = s.nodeRepo.GetByID(ctx, *proxy.NodeID)
+				if nodeErr != nil {
+					continue
+				}
 			}
 		}
 		resolvedServer := proxylib.ResolveNodeClientHost(nodeModel, settingsCopy)

@@ -124,6 +124,7 @@ func (h *SettingsHandler) GetSettings(c *gin.Context) {
 	publicSettings.RuntimeDatabase = h.runtimeDatabaseInfo()
 	publicSettings.RuntimePanel = h.runtimePanelInfo(publicSettings)
 	publicSettings.RuntimeTunnel = h.runtimeTunnelInfo(systemSettings, publicSettings.RuntimePanel)
+	publicSettings.RuntimeCloudflareDNS = h.runtimeCloudflareDNSInfo(systemSettings)
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
@@ -216,6 +217,12 @@ type UpdateSettingsRequest struct {
 	TunnelTokenClear        *bool   `json:"tunnel_token_clear"`
 	TunnelPublicURL         *string `json:"tunnel_public_url"`
 	TunnelAutoSyncPublicURL *bool   `json:"tunnel_auto_sync_public_url"`
+
+	// Cloudflare DNS settings (node auto access domain & ACME DNS)
+	CloudflareAPIToken      *string `json:"cloudflare_api_token"`
+	CloudflareAPITokenClear *bool   `json:"cloudflare_api_token_clear"`
+	CloudflareZoneID        *string `json:"cloudflare_zone_id"`
+	CloudflareAccountID     *string `json:"cloudflare_account_id"`
 
 	// Authentication settings
 	Auth *settings.AuthSettings `json:"auth"`
@@ -513,6 +520,17 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	if req.TunnelAutoSyncPublicURL != nil {
 		currentSettings.TunnelAutoSyncPublicURL = *req.TunnelAutoSyncPublicURL
 	}
+	if req.CloudflareAPITokenClear != nil && *req.CloudflareAPITokenClear {
+		currentSettings.CloudflareAPIToken = ""
+	} else if req.CloudflareAPIToken != nil && strings.TrimSpace(*req.CloudflareAPIToken) != "" {
+		currentSettings.CloudflareAPIToken = strings.TrimSpace(*req.CloudflareAPIToken)
+	}
+	if req.CloudflareZoneID != nil {
+		currentSettings.CloudflareZoneID = strings.TrimSpace(*req.CloudflareZoneID)
+	}
+	if req.CloudflareAccountID != nil {
+		currentSettings.CloudflareAccountID = strings.TrimSpace(*req.CloudflareAccountID)
+	}
 	if req.Auth != nil {
 		currentSettings.Auth = settings.MergeAuthSettings(currentSettings.Auth, *req.Auth)
 	}
@@ -521,6 +539,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	currentSettings.PaymentAlipayPrivateKeyConfigured = strings.TrimSpace(currentSettings.PaymentAlipayPrivateKey) != ""
 	currentSettings.PaymentWeChatAPIKeyConfigured = strings.TrimSpace(currentSettings.PaymentWeChatAPIKey) != ""
 	currentSettings.TunnelTokenConfigured = strings.TrimSpace(currentSettings.TunnelToken) != ""
+	currentSettings.CloudflareAPITokenConfigured = strings.TrimSpace(currentSettings.CloudflareAPIToken) != ""
 
 	if currentSettings.TunnelMode != "" && currentSettings.TunnelMode != "host" && currentSettings.TunnelMode != "docker" {
 		middleware.RespondWithError(c, errors.NewValidationError("invalid settings", map[string]interface{}{
@@ -655,6 +674,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	responseSettings.RuntimeDatabase = h.runtimeDatabaseInfo()
 	responseSettings.RuntimePanel = h.runtimePanelInfo(responseSettings)
 	responseSettings.RuntimeTunnel = h.runtimeTunnelInfo(currentSettings, responseSettings.RuntimePanel)
+	responseSettings.RuntimeCloudflareDNS = h.runtimeCloudflareDNSInfo(currentSettings)
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
@@ -773,6 +793,50 @@ func (h *SettingsHandler) runtimeTunnelInfo(systemSettings *settings.SystemSetti
 			hostPort = listenPort
 		}
 		info.OriginTarget = fmt.Sprintf("http://127.0.0.1:%d", hostPort)
+	}
+
+	return info
+}
+
+func (h *SettingsHandler) runtimeCloudflareDNSInfo(systemSettings *settings.SystemSettings) *settings.RuntimeCloudflareDNSInfo {
+	info := &settings.RuntimeCloudflareDNSInfo{
+		Source: "none",
+	}
+
+	var savedToken, savedZoneID, savedAccountID string
+	if systemSettings != nil {
+		savedToken = strings.TrimSpace(systemSettings.CloudflareAPIToken)
+		savedZoneID = strings.TrimSpace(systemSettings.CloudflareZoneID)
+		savedAccountID = strings.TrimSpace(systemSettings.CloudflareAccountID)
+	}
+
+	envToken, envZoneID, envAccountID := settings.BootCloudflareEnv()
+
+	effectiveToken := savedToken
+	if effectiveToken == "" {
+		effectiveToken = envToken
+	}
+	effectiveZoneID := savedZoneID
+	if effectiveZoneID == "" {
+		effectiveZoneID = envZoneID
+	}
+	effectiveAccountID := savedAccountID
+	if effectiveAccountID == "" {
+		effectiveAccountID = envAccountID
+	}
+
+	info.TokenMasked = maskSecretToken(effectiveToken)
+	info.ZoneID = effectiveZoneID
+	info.AccountID = effectiveAccountID
+	info.Configured = effectiveToken != "" && effectiveZoneID != ""
+
+	switch {
+	case savedToken != "" || savedZoneID != "":
+		info.Source = "settings"
+	case envToken != "" || envZoneID != "":
+		info.Source = "env"
+	default:
+		info.Source = "none"
 	}
 
 	return info
@@ -1615,6 +1679,126 @@ func (h *SettingsHandler) TestTunnel(c *gin.Context) {
 	})
 }
 
+// TestCloudflareDNSRequest allows testing unsaved Cloudflare API credentials before saving.
+type TestCloudflareDNSRequest struct {
+	CloudflareAPIToken string `json:"cloudflare_api_token"`
+	CloudflareZoneID   string `json:"cloudflare_zone_id"`
+}
+
+// TestCloudflareDNS verifies Cloudflare API Token + Zone ID by querying the zone metadata.
+func (h *SettingsHandler) TestCloudflareDNS(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	var req TestCloudflareDNSRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+			middleware.RespondWithError(c, errors.NewValidationError("invalid request", map[string]interface{}{
+				"error": err.Error(),
+			}))
+			return
+		}
+	}
+
+	systemSettings, err := h.settingsService.GetSystemSettings(ctx)
+	if err != nil {
+		h.logger.Error("Failed to get settings for Cloudflare DNS test", logger.Err(err))
+		middleware.RespondWithError(c, errors.NewDatabaseError("get settings", err))
+		return
+	}
+
+	envToken, envZoneID, _ := settings.BootCloudflareEnv()
+	token := strings.TrimSpace(req.CloudflareAPIToken)
+	if token == "" {
+		token = strings.TrimSpace(systemSettings.CloudflareAPIToken)
+	}
+	if token == "" {
+		token = envToken
+	}
+
+	zoneID := strings.TrimSpace(req.CloudflareZoneID)
+	if zoneID == "" {
+		zoneID = strings.TrimSpace(systemSettings.CloudflareZoneID)
+	}
+	if zoneID == "" {
+		zoneID = envZoneID
+	}
+
+	if token == "" || zoneID == "" {
+		middleware.RespondWithError(c, errors.NewValidationError("invalid cloudflare dns config", map[string]interface{}{
+			"error": "请同时提供 Cloudflare API Token 与 Zone ID",
+		}))
+		return
+	}
+
+	apiURL := "https://api.cloudflare.com/client/v4/zones/" + url.PathEscape(zoneID)
+	probeReq, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		middleware.RespondWithError(c, errors.NewInternalError("build cloudflare request", err))
+		return
+	}
+	probeReq.Header.Set("Authorization", "Bearer "+token)
+	probeReq.Header.Set("User-Agent", "VPanel-Cloudflare-Check/1.0")
+
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(probeReq)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 200,
+			"data": gin.H{
+				"reachable": false,
+				"message":   fmt.Sprintf("连接 Cloudflare API 失败：%v", err),
+			},
+		})
+		return
+	}
+	defer resp.Body.Close()
+
+	var envelope struct {
+		Success bool `json:"success"`
+		Result  struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"result"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 200,
+			"data": gin.H{
+				"reachable": false,
+				"message":   fmt.Sprintf("Cloudflare 返回异常响应 (HTTP %d)", resp.StatusCode),
+			},
+		})
+		return
+	}
+
+	if resp.StatusCode >= 300 || !envelope.Success || strings.TrimSpace(envelope.Result.Name) == "" {
+		detail := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		if len(envelope.Errors) > 0 && envelope.Errors[0].Message != "" {
+			detail = envelope.Errors[0].Message
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"code": 200,
+			"data": gin.H{
+				"reachable": false,
+				"message":   "Cloudflare 鉴权或 Zone ID 校验失败：" + detail,
+			},
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 200,
+		"data": gin.H{
+			"reachable": true,
+			"zone_name": envelope.Result.Name,
+			"status":    envelope.Result.Status,
+			"message":   fmt.Sprintf("连接成功！当前 Zone 对应主域名：%s（节点将自动生成 node-<ID>.%s）", envelope.Result.Name, envelope.Result.Name),
+		},
+	})
+}
+
 // BackupSettings creates a backup of all settings.
 func (h *SettingsHandler) BackupSettings(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1656,6 +1840,14 @@ func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
 		h.logger.Error("Failed to restore settings", logger.F("error", err))
 		middleware.RespondWithError(c, errors.NewDatabaseError("restore settings", err))
 		return
+	}
+
+	if h.afterSaveHook != nil {
+		if restored, getErr := h.settingsService.GetSystemSettings(ctx); getErr == nil && restored != nil {
+			if hookErr := h.afterSaveHook(ctx, restored); hookErr != nil {
+				h.logger.Warn("Failed to apply dynamic settings after restore", logger.Err(hookErr))
+			}
+		}
 	}
 
 	h.logger.Info("Settings restored from backup")

@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,6 +145,64 @@ type HeartbeatRequest struct {
 	TrafficBatchID string               `json:"traffic_batch_id,omitempty"`
 	AgentVersion   string               `json:"agent_version,omitempty"`
 	AgentInstance  string               `json:"agent_instance,omitempty"`
+	IPv6Address    string               `json:"ipv6_address,omitempty"`
+}
+
+var (
+	globalUnicastIPv6Prefix = netip.MustParsePrefix("2000::/3")
+	nonPublicIPv6Prefixes   = [...]netip.Prefix{
+		netip.MustParsePrefix("2001:db8::/32"), // RFC 3849 documentation
+		netip.MustParsePrefix("3fff::/20"),     // RFC 9637 documentation
+		netip.MustParsePrefix("2001::/32"),     // RFC 4380 Teredo
+		netip.MustParsePrefix("2002::/16"),     // RFC 3056 6to4
+	}
+)
+
+func isPublicGlobalIPv6(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Is4In6() || addr.Zone() != "" {
+		return false
+	}
+	if !addr.Is6() || !globalUnicastIPv6Prefix.Contains(addr) || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
+		return false
+	}
+	for _, p := range nonPublicIPv6Prefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+// detectGlobalIPv6 returns the first public global unicast IPv6 address on active
+// (UP, non-loopback) local network interfaces, or "" if the host has no public IPv6.
+func detectGlobalIPv6() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet == nil || ipNet.IP == nil {
+				continue
+			}
+			addr, ok := netip.AddrFromSlice(ipNet.IP)
+			if !ok {
+				continue
+			}
+			if isPublicGlobalIPv6(addr) {
+				return addr.String()
+			}
+		}
+	}
+	return ""
 }
 
 // HeartbeatResponse represents a heartbeat response from the Panel.
@@ -446,6 +506,7 @@ func (a *Agent) sendHeartbeat() {
 		TrafficBatchID: trafficBatchID,
 		AgentVersion:   a.version,
 		AgentInstance:  a.instanceID,
+		IPv6Address:    detectGlobalIPv6(),
 	}
 
 	resp, err := a.panelClient.Heartbeat(a.ctx, req)

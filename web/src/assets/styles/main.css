@@ -65,9 +65,6 @@
 }
 
 /* 按钮样式 */
-.el-button {
-  padding: 8px 20px;
-}
 
 .el-button--primary:not(.is-plain):not(.is-link):not(.is-text):not(.is-disabled) {
   background-color: var(--primary-color);

@@ -887,6 +887,7 @@ sudo ./mihomo-manager.sh</code></pre>
         <li>脚本会保存订阅链接、校验配置，并自动备份旧配置</li>
         <li>以后更新可直接执行：<code>sudo ./mihomo-manager.sh update</code></li>
         <li>启用每 24 小时自动更新：<code>sudo ./mihomo-manager.sh auto-update enable 24</code></li>
+        <li>在线更新管理脚本：<code>sudo ./mihomo-manager.sh self-update</code></li>
       </ol>
       <div class="tip-box">
         <strong>提示：</strong>订阅链接需要用引号包裹，避免特殊字符导致命令错误。

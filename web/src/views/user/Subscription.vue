@@ -694,7 +694,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .subscription-page {
-  padding: 20px;
+  padding: 0;
 }
 
 .page-header {

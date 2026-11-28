@@ -256,10 +256,9 @@ func writeXrayConfig(path string, data []byte) error {
 		return err
 	}
 	defer os.Remove(stage.Name())
-	// Xray managed by systemd may run as a different user. Preserve the
-	// existing read permissions when replacing its config; a first config
-	// gets the same mode the installer uses (CreateTemp alone gives 0600).
-	mode := os.FileMode(0o644)
+	// Preserve existing permissions when replacing a config; default new configs
+	// to 0600 because Xray configs may embed TLS or REALITY private keys.
+	mode := os.FileMode(0o600)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
@@ -320,8 +319,8 @@ func (m *XrayManager) BackupConfig(ctx context.Context) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	// Ensure backup directory exists
-	if err := os.MkdirAll(m.config.BackupDir, 0755); err != nil {
+	// Ensure backup directory exists with owner-only permissions
+	if err := os.MkdirAll(m.config.BackupDir, 0o700); err != nil {
 		return "", fmt.Errorf("failed to create backup directory: %w", err)
 	}
 
@@ -338,7 +337,7 @@ func (m *XrayManager) BackupConfig(ctx context.Context) (string, error) {
 	timestamp := time.Now().Format("20060102-150405")
 	backupPath := filepath.Join(m.config.BackupDir, fmt.Sprintf("xray-config-%s.json", timestamp))
 
-	if err := os.WriteFile(backupPath, data, 0644); err != nil {
+	if err := os.WriteFile(backupPath, data, 0o600); err != nil {
 		return "", fmt.Errorf("failed to write backup: %w", err)
 	}
 

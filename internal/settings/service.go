@@ -105,6 +105,16 @@ type RuntimeTunnelInfo struct {
 	OriginTarget       string `json:"origin_target"`
 }
 
+// RuntimeCloudflareDNSInfo describes the effective Cloudflare DNS credentials
+// (settings DB with env fallback) for node auto-access-domain and ACME DNS.
+type RuntimeCloudflareDNSInfo struct {
+	Configured  bool   `json:"configured"`
+	Source      string `json:"source"` // "settings", "env", or "none"
+	TokenMasked string `json:"token_masked,omitempty"`
+	ZoneID      string `json:"zone_id,omitempty"`
+	AccountID   string `json:"account_id,omitempty"`
+}
+
 // SystemSettings represents all system settings.
 type SystemSettings struct {
 	SiteName            string `json:"site_name"`
@@ -198,6 +208,13 @@ type SystemSettings struct {
 	TunnelPublicURL         string             `json:"tunnel_public_url"`
 	TunnelAutoSyncPublicURL bool               `json:"tunnel_auto_sync_public_url"`
 	RuntimeTunnel           *RuntimeTunnelInfo `json:"runtime_tunnel,omitempty"`
+
+	// Cloudflare DNS settings (node auto access domain & ACME DNS)
+	CloudflareAPIToken           string                    `json:"-"` // Hidden in JSON responses
+	CloudflareAPITokenConfigured bool                      `json:"cloudflare_api_token_configured"`
+	CloudflareZoneID             string                    `json:"cloudflare_zone_id"`
+	CloudflareAccountID          string                    `json:"cloudflare_account_id"`
+	RuntimeCloudflareDNS         *RuntimeCloudflareDNSInfo `json:"runtime_cloudflare_dns,omitempty"`
 
 	// Authentication settings
 	Auth AuthSettings `json:"auth"`
@@ -414,6 +431,55 @@ func (s *Service) SetMultiple(ctx context.Context, settings map[string]string) e
 	s.cache = nil
 	s.cacheMu.Unlock()
 	return nil
+}
+
+var (
+	bootCFEnvOnce   sync.Once
+	bootCFToken     string
+	bootCFZoneID    string
+	bootCFAccountID string
+)
+
+func captureBootCloudflareEnv() {
+	bootCFEnvOnce.Do(func() {
+		bootCFToken = strings.TrimSpace(os.Getenv("CF_Token"))
+		bootCFZoneID = strings.TrimSpace(os.Getenv("CF_Zone_ID"))
+		bootCFAccountID = strings.TrimSpace(os.Getenv("CF_Account_ID"))
+	})
+}
+
+// ResetBootCloudflareEnvForTest resets the captured boot Cloudflare env snapshot (tests only).
+func ResetBootCloudflareEnvForTest() {
+	bootCFEnvOnce = sync.Once{}
+	captureBootCloudflareEnv()
+}
+
+// BootCloudflareEnv returns the Cloudflare credentials present in the process
+// environment at startup, unaffected by later runtime os.Setenv overrides.
+func BootCloudflareEnv() (token, zoneID, accountID string) {
+	captureBootCloudflareEnv()
+	return bootCFToken, bootCFZoneID, bootCFAccountID
+}
+
+// ApplyCloudflareProcessEnv synchronizes process environment variables (used by
+// acme.sh subprocesses) from persisted settings, restoring the original boot env
+// when a setting is cleared.
+func ApplyCloudflareProcessEnv(savedToken, savedZoneID, savedAccountID string) {
+	captureBootCloudflareEnv()
+	setOrRestore := func(envKey, savedVal, bootVal string) {
+		val := strings.TrimSpace(savedVal)
+		if val == "" {
+			val = bootVal
+		}
+		if val != "" {
+			_ = os.Setenv(envKey, val)
+		} else {
+			_ = os.Unsetenv(envKey)
+		}
+	}
+	setOrRestore("CF_Token", savedToken, bootCFToken)
+	setOrRestore("CF_Zone_ID", savedZoneID, bootCFZoneID)
+	setOrRestore("CF_Account_ID", savedAccountID, bootCFAccountID)
 }
 
 // IsProtocolEnabled reports whether a given proxy protocol is enabled in
@@ -703,6 +769,16 @@ func (s *Service) GetSystemSettings(ctx context.Context) (*SystemSettings, error
 	if v, ok := allSettings["tunnel_auto_sync_public_url"]; ok {
 		settings.TunnelAutoSyncPublicURL = v == "true"
 	}
+	if v, ok := allSettings["cloudflare_api_token"]; ok {
+		settings.CloudflareAPIToken = v
+		settings.CloudflareAPITokenConfigured = strings.TrimSpace(v) != ""
+	}
+	if v, ok := allSettings["cloudflare_zone_id"]; ok {
+		settings.CloudflareZoneID = v
+	}
+	if v, ok := allSettings["cloudflare_account_id"]; ok {
+		settings.CloudflareAccountID = v
+	}
 	if v, ok := allSettings["rate_limit_enabled"]; ok {
 		settings.RateLimitEnabled = v == "true"
 	}
@@ -866,6 +942,14 @@ func (s *Service) UpdateSystemSettingsWithOptions(ctx context.Context, settings 
 	}
 	updates["tunnel_public_url"] = settings.TunnelPublicURL
 	updates["tunnel_auto_sync_public_url"] = boolToString(settings.TunnelAutoSyncPublicURL)
+
+	if settings.CloudflareAPIToken != "" {
+		updates["cloudflare_api_token"] = settings.CloudflareAPIToken
+	} else if !settings.CloudflareAPITokenConfigured {
+		updates["cloudflare_api_token"] = ""
+	}
+	updates["cloudflare_zone_id"] = settings.CloudflareZoneID
+	updates["cloudflare_account_id"] = settings.CloudflareAccountID
 
 	updates["rate_limit_enabled"] = boolToString(settings.RateLimitEnabled)
 	if data, err := json.Marshal(settings.RateLimitRequests); err == nil {

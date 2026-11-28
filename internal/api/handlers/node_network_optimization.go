@@ -117,7 +117,12 @@ func (h *NodeNetworkOptimizationHandler) Inspect(c *gin.Context) {
 
 	state, logs, err := h.deployService.InspectNetworkOptimization(c.Request.Context(), deployConfig)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{
+		h.logger.Warn("Inspect node network optimization failed",
+			logger.F("node_id", nodeData.ID),
+			logger.F("ssh_host", deployConfig.Host),
+			logger.F("ssh_port", deployConfig.Port),
+			logger.Err(err))
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"error": err.Error(),
 			"logs":  logs,
 		})
@@ -162,7 +167,12 @@ func (h *NodeNetworkOptimizationHandler) Apply(c *gin.Context) {
 
 	result, err := h.deployService.ApplyNetworkOptimization(c.Request.Context(), deployConfig, settings)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{
+		h.logger.Warn("Apply node network optimization failed",
+			logger.F("node_id", nodeData.ID),
+			logger.F("ssh_host", deployConfig.Host),
+			logger.F("ssh_port", deployConfig.Port),
+			logger.Err(err))
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"error": err.Error(),
 			"logs":  resultLog(result),
 		})
@@ -242,7 +252,12 @@ func (h *NodeNetworkOptimizationHandler) Rollback(c *gin.Context) {
 
 	result, err := h.deployService.RollbackNetworkOptimization(c.Request.Context(), deployConfig)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{
+		h.logger.Warn("Rollback node network optimization failed",
+			logger.F("node_id", nodeData.ID),
+			logger.F("ssh_host", deployConfig.Host),
+			logger.F("ssh_port", deployConfig.Port),
+			logger.Err(err))
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"error": err.Error(),
 			"logs":  resultLog(result),
 		})

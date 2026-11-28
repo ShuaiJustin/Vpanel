@@ -298,7 +298,7 @@
       </el-tab-pane>
 
       <el-tab-pane
-        label="Tunnel 隧道"
+        label="Cloudflare"
         name="tunnel"
       >
         <el-form
@@ -482,6 +482,107 @@
               </el-button>
             </div>
             <pre class="tunnel-command-preview">{{ tunnelDeploySnippet }}</pre>
+          </section>
+
+          <el-divider />
+
+          <section class="settings-section">
+            <div class="settings-section__header">
+              <div>
+                <h3 class="settings-section__title">
+                  Cloudflare 自动接入域名（DNS）
+                </h3>
+                <p class="settings-section__description">
+                  用于「节点管理」自动创建与同步 node-&lt;ID&gt;.主域名（支持 IPv4 A + IPv6 AAAA 双栈），同时供 ACME 证书申请复用；保存后立即生效，无需重启面板
+                </p>
+              </div>
+            </div>
+
+            <div
+              class="runtime-summary-grid"
+              style="margin-bottom: 18px"
+            >
+              <div class="runtime-summary-item">
+                <span class="runtime-summary-label">DNS 配置状态</span>
+                <strong class="runtime-summary-value">{{ runtimeCloudflareDNSStatusLabel }}</strong>
+              </div>
+              <div class="runtime-summary-item">
+                <span class="runtime-summary-label">API Token（脱敏预览）</span>
+                <strong class="runtime-summary-value">{{ runtimeCloudflareDNS.tokenMasked || '未配置' }}</strong>
+              </div>
+              <div class="runtime-summary-item">
+                <span class="runtime-summary-label">当前生效 Zone ID</span>
+                <strong class="runtime-summary-value">{{ runtimeCloudflareDNS.zoneId || '未配置' }}</strong>
+              </div>
+              <div class="runtime-summary-item">
+                <span class="runtime-summary-label">Account ID</span>
+                <strong class="runtime-summary-value">{{ runtimeCloudflareDNS.accountId || '未配置' }}</strong>
+              </div>
+            </div>
+
+            <el-form-item label="Cloudflare API Token">
+              <el-input
+                v-model="cloudflareDnsForm.apiToken"
+                type="password"
+                show-password
+                :placeholder="cloudflareDnsForm.apiTokenConfigured ? '已保存，留空则保持不变' : (runtimeCloudflareDNS.source === 'env' ? '已由环境变量 CF_Token 配置，如需在面板覆盖请填写' : '需要 Zone:Read 与 DNS:Edit 权限')"
+              />
+              <div
+                v-if="cloudflareDnsForm.apiTokenConfigured"
+                class="form-tips"
+              >
+                <el-checkbox v-model="cloudflareDnsForm.clearApiToken">
+                  清除面板中保存的 API Token（回退使用环境变量）
+                </el-checkbox>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="Zone ID">
+              <el-input
+                v-model="cloudflareDnsForm.zoneId"
+                placeholder="在 Cloudflare 域名首页右下角 API 区域获取 Zone ID"
+                clearable
+              />
+              <div class="form-tips">
+                更换主域名时只需修改此处 Zone ID（并确保 Token 对新域名有 DNS:Edit 权限），保存后立即生效
+              </div>
+            </el-form-item>
+
+            <el-form-item label="Account ID（可选）">
+              <el-input
+                v-model="cloudflareDnsForm.accountId"
+                placeholder="Cloudflare Account ID（ACME 证书申请共用）"
+                clearable
+              />
+            </el-form-item>
+
+            <el-form-item class="form-actions-row">
+              <el-button
+                type="primary"
+                :loading="cloudflareDnsForm.saving"
+                @click="saveCloudflareDnsSettings"
+              >
+                保存 DNS 配置
+              </el-button>
+              <el-button
+                type="success"
+                :loading="cloudflareDnsForm.testing"
+                @click="testCloudflareDnsConnection"
+              >
+                测试 DNS 连接
+              </el-button>
+            </el-form-item>
+
+            <el-alert
+              v-if="cloudflareDnsProbeResult"
+              :type="cloudflareDnsProbeResult.reachable ? 'success' : 'error'"
+              :closable="false"
+              show-icon
+            >
+              <template #title>
+                {{ cloudflareDnsProbeResult.message }}
+              </template>
+            </el-alert>
           </section>
         </el-form>
       </el-tab-pane>
@@ -822,27 +923,6 @@
             </el-button>
           </el-form-item>
         </el-form>
-      </el-tab-pane>
-
-      <el-tab-pane
-        label="支付设置"
-        name="payment"
-      >
-        <el-alert
-          title="支付/充值配置已迁移到商业化管理"
-          description="为避免系统设置和商业化管理出现两套支付配置入口，这里只保留跳转入口。请统一在“商业化管理 -> 支付/充值配置”中维护商户参数。"
-          type="info"
-          :closable="false"
-          show-icon
-        />
-        <div style="margin-top: 16px;">
-          <el-button
-            type="primary"
-            @click="openPaymentSettingsPage"
-          >
-            前往商业化管理中的支付/充值配置
-          </el-button>
-        </div>
       </el-tab-pane>
 
       <el-tab-pane
@@ -1595,6 +1675,32 @@ const runtimeTunnelOriginLabel = computed(() => {
   return tunnelForm.mode === 'docker' ? `http://v-panel:${containerPort}` : `http://127.0.0.1:${publishPort}`
 })
 
+const cloudflareDnsForm = reactive({
+  apiToken: '',
+  apiTokenConfigured: false,
+  clearApiToken: false,
+  zoneId: '',
+  accountId: '',
+  saving: false,
+  testing: false
+})
+
+const runtimeCloudflareDNS = reactive({
+  configured: false,
+  source: 'none',
+  tokenMasked: '',
+  zoneId: '',
+  accountId: ''
+})
+
+const cloudflareDnsProbeResult = ref(null)
+
+const runtimeCloudflareDNSStatusLabel = computed(() => {
+  if (!runtimeCloudflareDNS.configured) return '未配置'
+  if (runtimeCloudflareDNS.source === 'env') return '已生效（环境变量）'
+  return '已生效（面板保存）'
+})
+
 const tunnelDeploySnippet = computed(() => {
   const publishPort = runtimePanel.publishPort || runtimePanel.listenPort || 8080
   const containerPort = runtimePanel.listenPort || 8080
@@ -1674,6 +1780,19 @@ const applyTunnelSettings = (settings) => {
   tunnelForm.clearToken = false
   tunnelForm.publicUrl = settings?.tunnel_public_url || runtimeTunnel.effectivePublicUrl || ''
   tunnelForm.autoSyncPublicUrl = settings?.tunnel_auto_sync_public_url ?? true
+
+  const cfDns = settings?.runtime_cloudflare_dns || {}
+  runtimeCloudflareDNS.configured = Boolean(cfDns.configured)
+  runtimeCloudflareDNS.source = cfDns.source || 'none'
+  runtimeCloudflareDNS.tokenMasked = cfDns.token_masked || ''
+  runtimeCloudflareDNS.zoneId = cfDns.zone_id || settings?.cloudflare_zone_id || ''
+  runtimeCloudflareDNS.accountId = cfDns.account_id || settings?.cloudflare_account_id || ''
+
+  cloudflareDnsForm.apiToken = ''
+  cloudflareDnsForm.apiTokenConfigured = settings?.cloudflare_api_token_configured ?? false
+  cloudflareDnsForm.clearApiToken = false
+  cloudflareDnsForm.zoneId = settings?.cloudflare_zone_id || cfDns.zone_id || ''
+  cloudflareDnsForm.accountId = settings?.cloudflare_account_id || cfDns.account_id || ''
 }
 
 const loadGeneralSettings = async () => {
@@ -2090,6 +2209,52 @@ const copyTunnelCommand = async () => {
   }
 }
 
+const saveCloudflareDnsSettings = async () => {
+  cloudflareDnsForm.saving = true
+  try {
+    const payload = {
+      cloudflare_zone_id: cloudflareDnsForm.zoneId.trim(),
+      cloudflare_account_id: cloudflareDnsForm.accountId.trim()
+    }
+    if (cloudflareDnsForm.clearApiToken) {
+      payload.cloudflare_api_token_clear = true
+    } else if (cloudflareDnsForm.apiToken.trim()) {
+      payload.cloudflare_api_token = cloudflareDnsForm.apiToken.trim()
+    }
+    const response = await api.put('/settings', payload)
+    applyTunnelSettings(response?.data || {})
+    ElMessage.success('Cloudflare DNS 配置保存成功，已立即生效')
+  } catch (error) {
+    ElMessage.error('保存失败：' + (extractErrorMessage(error) || '未知错误'))
+  } finally {
+    cloudflareDnsForm.saving = false
+  }
+}
+
+const testCloudflareDnsConnection = async () => {
+  cloudflareDnsForm.testing = true
+  cloudflareDnsProbeResult.value = null
+  try {
+    const payload = {
+      cloudflare_zone_id: cloudflareDnsForm.zoneId.trim()
+    }
+    if (cloudflareDnsForm.apiToken.trim()) {
+      payload.cloudflare_api_token = cloudflareDnsForm.apiToken.trim()
+    }
+    const response = await api.post('/settings/test-cloudflare-dns', payload)
+    cloudflareDnsProbeResult.value = response?.data || response || null
+    if (cloudflareDnsProbeResult.value?.reachable) {
+      ElMessage.success('Cloudflare DNS 连接成功')
+    } else {
+      ElMessage.warning(cloudflareDnsProbeResult.value?.message || 'Cloudflare DNS 校验失败')
+    }
+  } catch (error) {
+    ElMessage.error('测试失败：' + (extractErrorMessage(error) || '未知错误'))
+  } finally {
+    cloudflareDnsForm.testing = false
+  }
+}
+
 const restartPanel = () => {
   ElMessageBox.confirm(
     '确定要重启面板吗？这将暂时中断所有连接。',
@@ -2317,10 +2482,6 @@ const testEmailSettings = async () => {
   } finally {
     emailForm.testing = false
   }
-}
-
-const openPaymentSettingsPage = () => {
-  router.push('/admin/payment-settings')
 }
 
 const clearLogs = () => {
@@ -2780,7 +2941,7 @@ const saveProtocolSettings = async () => {
 .priority-index {
   width: 76px;
   flex: 0 0 auto;
-  color: #606266;
+  color: var(--color-text-regular, #606266);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -2979,27 +3140,10 @@ const saveProtocolSettings = async () => {
   overflow-y: auto;
 }
 
-.error-troubleshooting {
-  margin-top: 15px;
-  padding: 10px;
-  border-left: 3px solid #E6A23C;
-  background-color: rgba(230, 162, 60, 0.1);
-}
-
 .error-troubleshooting h4 {
   margin-top: 0;
   margin-bottom: 8px;
-  color: #606266;
-}
-
-.error-troubleshooting ul {
-  margin: 0;
-  padding-left: 20px;
-  color: #606266;
-}
-
-.error-troubleshooting li {
-  margin-bottom: 5px;
+  color: var(--color-text-primary);
 }
 
 .version-action-alert {

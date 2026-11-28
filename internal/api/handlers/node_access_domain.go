@@ -20,27 +20,79 @@ import (
 	"v/internal/logger"
 	"v/internal/monitor"
 	"v/internal/node"
+	"v/internal/settings"
 	"v/pkg/errors"
 )
 
 type nodeDNSProvider struct {
-	client  *http.Client
-	baseURL string
-	token   string
-	zoneID  string
-	writes  chan struct{}
+	client          *http.Client
+	baseURL         string
+	token           string
+	zoneID          string
+	writes          chan struct{}
+	settingsService *settings.Service
 }
 
 func (h *NodeHandler) WithCloudflareNodeDNS() *NodeHandler {
 	token := strings.TrimSpace(os.Getenv("CF_Token"))
 	zoneID := strings.TrimSpace(os.Getenv("CF_Zone_ID"))
-	if token != "" && zoneID != "" {
-		h.nodeDNS = &nodeDNSProvider{
-			client: h.httpClient, baseURL: "https://api.cloudflare.com/client/v4",
-			token: token, zoneID: zoneID, writes: make(chan struct{}, 1),
+	if h.nodeDNS == nil {
+		if token != "" && zoneID != "" {
+			h.nodeDNS = &nodeDNSProvider{
+				client: h.httpClient, baseURL: "https://api.cloudflare.com/client/v4",
+				token: token, zoneID: zoneID, writes: make(chan struct{}, 1),
+			}
 		}
+	} else if token != "" && zoneID != "" {
+		h.nodeDNS.token = token
+		h.nodeDNS.zoneID = zoneID
 	}
 	return h
+}
+
+// WithCloudflareSettingsService enables live reading of Cloudflare DNS credentials
+// from system settings (with automatic fallback to CF_Token / CF_Zone_ID env vars).
+func (h *NodeHandler) WithCloudflareSettingsService(svc *settings.Service) *NodeHandler {
+	if svc == nil {
+		return h
+	}
+	if h.nodeDNS == nil {
+		h.nodeDNS = &nodeDNSProvider{
+			client:          h.httpClient,
+			baseURL:         "https://api.cloudflare.com/client/v4",
+			writes:          make(chan struct{}, 1),
+			settingsService: svc,
+		}
+	} else {
+		h.nodeDNS.settingsService = svc
+	}
+	return h
+}
+
+func (p *nodeDNSProvider) resolveCredentials(ctx context.Context) (token, zoneID string) {
+	if p == nil {
+		return "", ""
+	}
+	if p.settingsService != nil {
+		if sys, err := p.settingsService.GetSystemSettings(ctx); err == nil && sys != nil {
+			token = strings.TrimSpace(sys.CloudflareAPIToken)
+			zoneID = strings.TrimSpace(sys.CloudflareZoneID)
+		}
+	}
+	envToken, envZoneID, _ := settings.BootCloudflareEnv()
+	if token == "" {
+		token = strings.TrimSpace(p.token)
+	}
+	if token == "" {
+		token = envToken
+	}
+	if zoneID == "" {
+		zoneID = strings.TrimSpace(p.zoneID)
+	}
+	if zoneID == "" {
+		zoneID = envZoneID
+	}
+	return token, zoneID
 }
 
 type nodeDNSRecord struct {
@@ -54,15 +106,19 @@ type nodeDNSRecord struct {
 }
 
 func (p *nodeDNSProvider) request(ctx context.Context, method, path string, record *nodeDNSRecord, result any) error {
+	token, zoneID := p.resolveCredentials(ctx)
+	if token == "" || zoneID == "" {
+		return errors.NewBadRequestError("面板尚未配置 Cloudflare 自动 DNS（请在 系统设置 → Cloudflare 中配置 API Token 与 Zone ID）")
+	}
 	var body []byte
 	if record != nil {
 		body, _ = json.Marshal(record)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, p.baseURL+"/zones/"+url.PathEscape(p.zoneID)+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, p.baseURL+"/zones/"+url.PathEscape(zoneID)+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	if record != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -89,7 +145,7 @@ func (p *nodeDNSProvider) request(ctx context.Context, method, path string, reco
 	return nil
 }
 
-func (p *nodeDNSProvider) ensure(ctx context.Context, n *node.Node, ip netip.Addr) (string, error) {
+func (p *nodeDNSProvider) ensure(ctx context.Context, n *node.Node, primaryIP netip.Addr, secondaryIPs ...netip.Addr) (string, error) {
 	var zone struct {
 		Name string `json:"name"`
 	}
@@ -100,41 +156,111 @@ func (p *nodeDNSProvider) ensure(ctx context.Context, n *node.Node, ip netip.Add
 		return "", fmt.Errorf("Cloudflare DNS zone name is invalid")
 	}
 	name := fmt.Sprintf("node-%d.%s", n.ID, strings.ToLower(zone.Name))
-	if n.AccessDomain != "" && n.AccessDomain != name {
+	if n.AccessDomain != "" && !n.AccessDNSManaged && n.AccessDomain != name {
 		return "", errors.NewConflictError("DNS record", "name", n.AccessDomain)
 	}
-	record := nodeDNSRecord{
-		Type: "A", Name: name, Content: ip.String(), TTL: 1,
-		Comment: fmt.Sprintf("V Panel node %d (%s)", n.ID, n.CreatedAt.UTC().Format(time.RFC3339Nano)),
+	comment := fmt.Sprintf("V Panel node %d (%s)", n.ID, n.CreatedAt.UTC().Format(time.RFC3339Nano))
+
+	desiredByType := make(map[string]struct {
+		record nodeDNSRecord
+		ip     netip.Addr
+	}, 2)
+	addDesired := func(addr netip.Addr) {
+		if !addr.IsValid() {
+			return
+		}
+		recType := "A"
+		if addr.Is6() {
+			recType = "AAAA"
+		}
+		if _, exists := desiredByType[recType]; exists {
+			return
+		}
+		desiredByType[recType] = struct {
+			record nodeDNSRecord
+			ip     netip.Addr
+		}{
+			record: nodeDNSRecord{
+				Type: recType, Name: name, Content: addr.String(), TTL: 1,
+				Comment: comment,
+			},
+			ip: addr,
+		}
 	}
-	if ip.Is6() {
-		record.Type = "AAAA"
+	addDesired(primaryIP)
+	for _, sec := range secondaryIPs {
+		addDesired(sec)
 	}
+
 	var existing []nodeDNSRecord
 	path := "/dns_records?name=" + url.QueryEscape(name)
 	if err := p.request(ctx, http.MethodGet, path, nil, &existing); err != nil {
 		return "", err
 	}
-	method, writePath := http.MethodPost, "/dns_records"
-	if len(existing) != 0 {
-		if len(existing) != 1 || existing[0].ID == "" || existing[0].Comment != record.Comment ||
-			existing[0].Proxied || !strings.EqualFold(existing[0].Name, name) ||
-			(existing[0].Type != "A" && existing[0].Type != "AAAA") {
+
+	existingByType := make(map[string]nodeDNSRecord, len(existing))
+	for _, rec := range existing {
+		if rec.ID == "" || rec.Comment != comment || rec.Proxied ||
+			!strings.EqualFold(rec.Name, name) || (rec.Type != "A" && rec.Type != "AAAA") {
 			return "", errors.NewConflictError("DNS record", "name", name)
 		}
-		if existing[0].matches(record, ip) {
-			return name, nil
+		if _, dup := existingByType[rec.Type]; dup {
+			return "", errors.NewConflictError("DNS record", "name", name)
 		}
-		method, writePath = http.MethodPut, "/dns_records/"+url.PathEscape(existing[0].ID)
+		existingByType[rec.Type] = rec
 	}
-	if err := p.request(ctx, method, writePath, &record, nil); err != nil {
-		// The provider can accept the write before the response is lost, or
-		// another retry can create the same record first.
-		if lookupErr := p.request(ctx, http.MethodGet, path, nil, &existing); lookupErr == nil &&
-			len(existing) == 1 && existing[0].Comment == record.Comment && existing[0].matches(record, ip) {
+
+	// Single-record family switch (e.g. A -> AAAA) reuses existing record via PUT for compatibility.
+	if len(desiredByType) == 1 && len(existing) == 1 {
+		for _, want := range desiredByType {
+			if existing[0].matches(want.record, want.ip) {
+				return name, nil
+			}
+			writePath := "/dns_records/" + url.PathEscape(existing[0].ID)
+			if err := p.request(ctx, http.MethodPut, writePath, &want.record, nil); err != nil {
+				if lookupErr := p.request(ctx, http.MethodGet, path, nil, &existing); lookupErr == nil &&
+					len(existing) == 1 && existing[0].Comment == comment && existing[0].matches(want.record, want.ip) {
+					return name, nil
+				}
+				return "", err
+			}
 			return name, nil
 		}
-		return "", err
+	}
+
+	for _, recType := range []string{"A", "AAAA"} {
+		want, needed := desiredByType[recType]
+		cur, exists := existingByType[recType]
+		if !needed {
+			if exists {
+				if err := p.request(ctx, http.MethodDelete, "/dns_records/"+url.PathEscape(cur.ID), nil, nil); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		if exists && cur.matches(want.record, want.ip) {
+			continue
+		}
+		method, writePath := http.MethodPost, "/dns_records"
+		if exists {
+			method, writePath = http.MethodPut, "/dns_records/"+url.PathEscape(cur.ID)
+		}
+		if err := p.request(ctx, method, writePath, &want.record, nil); err != nil {
+			if lookupErr := p.request(ctx, http.MethodGet, path, nil, &existing); lookupErr == nil {
+				matched := false
+				for _, rec := range existing {
+					if rec.Comment == comment && rec.matches(want.record, want.ip) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					continue
+				}
+			}
+			return "", err
+		}
 	}
 	return name, nil
 }
@@ -179,6 +305,9 @@ func (h *NodeHandler) provisionNodeDNS(ctx context.Context, n *node.Node) (strin
 	if h.nodeDNS == nil {
 		return "", errors.NewBadRequestError("面板尚未配置自动 DNS")
 	}
+	if tok, zid := h.nodeDNS.resolveCredentials(ctx); tok == "" || zid == "" {
+		return "", errors.NewBadRequestError("面板尚未配置 Cloudflare 自动 DNS（请在 系统设置 → Cloudflare 中配置 API Token 与 Zone ID）")
+	}
 	ip, ok := nodePublicIP(n.Address)
 	if !ok {
 		return "", errors.NewBadRequestError("请先保存节点的公网 IPv4 或 IPv6 地址")
@@ -202,7 +331,13 @@ func (h *NodeHandler) provisionNodeDNS(ctx context.Context, n *node.Node) (strin
 	if saved.Address != n.Address || saved.AccessDomain != n.AccessDomain || saved.AccessDNSManaged != n.AccessDNSManaged {
 		return "", errors.NewConflictError("node", "id", n.ID)
 	}
-	domain, err := h.nodeDNS.ensure(ctx, saved, ip)
+	var secondaryIPs []netip.Addr
+	if ip.Is4() && strings.TrimSpace(saved.IPv6Address) != "" {
+		if ipv6, ok := nodePublicIP(saved.IPv6Address); ok && ipv6.Is6() {
+			secondaryIPs = append(secondaryIPs, ipv6)
+		}
+	}
+	domain, err := h.nodeDNS.ensure(ctx, saved, ip, secondaryIPs...)
 	if err != nil {
 		return "", err
 	}
@@ -210,6 +345,23 @@ func (h *NodeHandler) provisionNodeDNS(ctx context.Context, n *node.Node) (strin
 		return "", err
 	}
 	return domain, nil
+}
+
+// SyncNodeAccessDomain refreshes managed Cloudflare DNS records (including dual-stack AAAA)
+// for a node, e.g. after an agent auto-reports its global IPv6 address.
+func (h *NodeHandler) SyncNodeAccessDomain(ctx context.Context, nodeID int64) {
+	if h == nil || h.nodeDNS == nil || h.nodeService == nil || nodeID <= 0 {
+		return
+	}
+	n, err := h.nodeService.GetByID(ctx, nodeID)
+	if err != nil || n == nil || !n.AccessDNSManaged {
+		return
+	}
+	if _, err := h.provisionNodeDNS(ctx, n); err != nil {
+		h.logger.Warn("Failed to sync dual-stack node access DNS after IPv6 update",
+			logger.F("node_id", nodeID),
+			logger.Err(err))
+	}
 }
 
 func (h *NodeHandler) CreateAccessDomain(c *gin.Context) {

@@ -440,6 +440,12 @@ func applyStartupOverridesFromSettings(cfg *config.Config, svc *settings.Service
 			cfg.Server.BasePath = bp
 		}
 	}
+
+	settings.ApplyCloudflareProcessEnv(
+		raw["cloudflare_api_token"],
+		raw["cloudflare_zone_id"],
+		raw["cloudflare_account_id"],
+	)
 }
 
 func normalizeStartupBasePath(value string) (string, bool) {

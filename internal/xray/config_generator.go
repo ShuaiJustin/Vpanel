@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -106,6 +107,10 @@ type PolicyConfig struct {
 
 // PolicyLevel represents policy for a specific level.
 type PolicyLevel struct {
+	Handshake         int  `json:"handshake,omitempty"`
+	ConnIdle          int  `json:"connIdle,omitempty"`
+	UplinkOnly        int  `json:"uplinkOnly,omitempty"`
+	DownlinkOnly      int  `json:"downlinkOnly,omitempty"`
 	StatsUserUplink   bool `json:"statsUserUplink"`
 	StatsUserDownlink bool `json:"statsUserDownlink"`
 }
@@ -145,9 +150,11 @@ type StreamSettings struct {
 
 // TLSSettings represents TLS configuration.
 type TLSSettings struct {
-	ServerName   string        `json:"serverName,omitempty"`
-	Certificates []Certificate `json:"certificates,omitempty"`
-	ALPN         []string      `json:"alpn,omitempty"`
+	ServerName       string        `json:"serverName,omitempty"`
+	MinVersion       string        `json:"minVersion,omitempty"`
+	RejectUnknownSNI bool          `json:"rejectUnknownSni,omitempty"`
+	Certificates     []Certificate `json:"certificates,omitempty"`
+	ALPN             []string      `json:"alpn,omitempty"`
 }
 
 // Certificate represents a TLS certificate.
@@ -254,6 +261,10 @@ func (g *ConfigGenerator) GenerateForNode(ctx context.Context, nodeID int64) (*X
 		Policy: &PolicyConfig{
 			Levels: map[string]*PolicyLevel{
 				"0": {
+					Handshake:         8,
+					ConnIdle:          300,
+					UplinkOnly:        2,
+					DownlinkOnly:      5,
 					StatsUserUplink:   true,
 					StatsUserDownlink: true,
 				},
@@ -265,8 +276,8 @@ func (g *ConfigGenerator) GenerateForNode(ctx context.Context, nodeID int64) (*X
 				StatsOutboundDownlink: true,
 			},
 		},
-		Inbounds:  g.generateInbounds(ctx, nodeID, allProxies, optimizationSettings),
-		Outbounds: g.generateOutbounds(),
+		Inbounds:  g.generateInboundsForNode(ctx, nodeID, nodeData, allProxies, optimizationSettings),
+		Outbounds: g.generateOutboundsForNode(nodeData),
 		Routing:   g.generateRouting(resolveAPIInboundPort(nodeID, allProxies)),
 	}
 
@@ -355,6 +366,10 @@ func (g *ConfigGenerator) filterAccessibleProxies(ctx context.Context, proxies [
 
 // generateInbounds generates inbound configurations from proxies.
 func (g *ConfigGenerator) generateInbounds(ctx context.Context, nodeID int64, proxies []*repository.Proxy, optimizationSettings node.NetworkOptimizationSettings) []InboundConfig {
+	return g.generateInboundsForNode(ctx, nodeID, nil, proxies, optimizationSettings)
+}
+
+func (g *ConfigGenerator) generateInboundsForNode(ctx context.Context, nodeID int64, nodeData *repository.Node, proxies []*repository.Proxy, optimizationSettings node.NetworkOptimizationSettings) []InboundConfig {
 	apiPort := resolveAPIInboundPort(nodeID, proxies)
 
 	inbounds := []InboundConfig{
@@ -374,7 +389,7 @@ func (g *ConfigGenerator) generateInbounds(ctx context.Context, nodeID int64, pr
 	// credentials / email / flow / per-proxy Reality settings stay intact).
 	candidates := make([]inboundCandidate, 0, len(proxies))
 	for _, proxy := range proxies {
-		inbound := g.proxyToInbound(ctx, proxy, optimizationSettings)
+		inbound := g.proxyToInboundForNode(ctx, proxy, nodeData, optimizationSettings)
 		if inbound != nil {
 			candidates = append(candidates, inboundCandidate{proxy: proxy, inbound: *inbound})
 		}
@@ -430,8 +445,35 @@ func resolveAPIInboundPort(nodeID int64, proxies []*repository.Proxy) int {
 	return apiInboundPortBase
 }
 
+func isIPv6Host(raw string) bool {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "[]")
+	if trimmed == "" {
+		return false
+	}
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.To4() == nil
+}
+
+func resolveInboundListen(proxy *repository.Proxy, nodeData *repository.Node) string {
+	if proxy != nil {
+		rawHost := strings.Trim(strings.TrimSpace(proxy.Host), "[]")
+		switch rawHost {
+		case "0.0.0.0", "::", "127.0.0.1", "::1":
+			return rawHost
+		}
+	}
+	if nodeData != nil && (strings.TrimSpace(nodeData.IPv6Address) != "" || isIPv6Host(nodeData.Address)) {
+		return "::"
+	}
+	return ""
+}
+
 // proxyToInbound converts a proxy to an Xray inbound configuration.
 func (g *ConfigGenerator) proxyToInbound(ctx context.Context, proxy *repository.Proxy, optimizationSettings node.NetworkOptimizationSettings) *InboundConfig {
+	return g.proxyToInboundForNode(ctx, proxy, nil, optimizationSettings)
+}
+
+func (g *ConfigGenerator) proxyToInboundForNode(ctx context.Context, proxy *repository.Proxy, nodeData *repository.Node, optimizationSettings node.NetworkOptimizationSettings) *InboundConfig {
 	// Validate port range
 	if proxy.Port < 1 || proxy.Port > 65535 {
 		g.logger.Warn("Invalid proxy port, skipping",
@@ -455,12 +497,13 @@ func (g *ConfigGenerator) proxyToInbound(ctx context.Context, proxy *repository.
 
 	inbound := &InboundConfig{
 		Tag:      tag,
+		Listen:   resolveInboundListen(proxy, nodeData),
 		Port:     proxy.Port,
 		Protocol: proxy.Protocol,
 		Settings: make(map[string]any),
 		Sniffing: &SniffingConfig{
 			Enabled:      true,
-			DestOverride: []string{"http", "tls"},
+			DestOverride: []string{"http", "tls", "quic"},
 		},
 	}
 
@@ -474,15 +517,32 @@ func (g *ConfigGenerator) proxyToInbound(ctx context.Context, proxy *repository.
 	switch proxy.Protocol {
 	case "vless":
 		inbound.Settings = g.generateVLESSSettings(proxy, settings)
-		inbound.StreamSettings = g.generateStreamSettings(ctx, settings, optimizationSettings)
+		inbound.StreamSettings = g.generateStreamSettingsForNode(ctx, settings, optimizationSettings, nodeData)
 	case "vmess":
 		inbound.Settings = g.generateVMessSettings(proxy, settings)
-		inbound.StreamSettings = g.generateStreamSettings(ctx, settings, optimizationSettings)
+		inbound.StreamSettings = g.generateStreamSettingsForNode(ctx, settings, optimizationSettings, nodeData)
 	case "trojan":
 		inbound.Settings = g.generateTrojanSettings(proxy, settings)
-		inbound.StreamSettings = g.generateStreamSettings(ctx, settings, optimizationSettings)
+		inbound.StreamSettings = g.generateStreamSettingsForNode(ctx, settings, optimizationSettings, nodeData)
 	case "shadowsocks":
 		inbound.Settings = g.generateShadowsocksSettings(proxy, settings)
+		if ssStream := g.generateStreamSettingsForNode(ctx, settings, optimizationSettings, nodeData); ssStream != nil {
+			if ssStream.Sockopt != nil || ssStream.Security == "tls" || (ssStream.Network != "" && ssStream.Network != "tcp" && ssStream.Network != "tcp,udp" && ssStream.Network != "udp") {
+				if ssStream.Network == "tcp,udp" || ssStream.Network == "udp" {
+					ssStream.Network = "tcp"
+				}
+				inbound.StreamSettings = ssStream
+			}
+		}
+	}
+
+	if g.certRepo != nil && inbound.StreamSettings != nil && inbound.StreamSettings.Security == "tls" &&
+		(inbound.StreamSettings.TLSSettings == nil || len(inbound.StreamSettings.TLSSettings.Certificates) == 0) {
+		g.logger.Error("Skipping TLS proxy inbound with missing or expired certificate to protect node Xray config",
+			logger.F("proxy_id", proxy.ID),
+			logger.F("protocol", proxy.Protocol),
+			logger.F("port", proxy.Port))
+		return nil
 	}
 
 	return inbound
@@ -562,7 +622,7 @@ func (g *ConfigGenerator) generateVLESSSettings(proxy *repository.Proxy, setting
 	return map[string]any{
 		"clients":    clients,
 		"decryption": "none",
-		"fallbacks":  []map[string]any{},
+		"fallbacks":  buildFallbacks(settings),
 	}
 }
 
@@ -603,14 +663,55 @@ func (g *ConfigGenerator) generateTrojanSettings(proxy *repository.Proxy, settin
 
 	return map[string]any{
 		"clients":   clients,
-		"fallbacks": []map[string]any{},
+		"fallbacks": buildFallbacks(settings),
 	}
+}
+
+func buildFallbacks(settings map[string]any) []map[string]any {
+	if rawList, ok := settings["fallbacks"].([]map[string]any); ok && len(rawList) > 0 {
+		out := make([]map[string]any, 0, len(rawList))
+		for _, item := range rawList {
+			if len(item) > 0 {
+				out = append(out, cloneMapSetting(item))
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if rawList, ok := settings["fallbacks"].([]any); ok && len(rawList) > 0 {
+		out := make([]map[string]any, 0, len(rawList))
+		for _, raw := range rawList {
+			if item := getMapFromValue(raw); len(item) > 0 {
+				out = append(out, cloneMapSetting(item))
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if dest := getStringSetting(settings, "fallback_dest"); dest != "" {
+		fb := map[string]any{"dest": dest}
+		if xver := getIntSetting(settings, "fallback_xver"); xver > 0 {
+			fb["xver"] = xver
+		}
+		return []map[string]any{fb}
+	}
+	return []map[string]any{}
 }
 
 // generateShadowsocksSettings generates Shadowsocks protocol settings.
 func (g *ConfigGenerator) generateShadowsocksSettings(proxy *repository.Proxy, settings map[string]any) map[string]any {
+	network := "tcp,udp"
+	if rawNet, ok := settings["network"].(string); ok {
+		normalizedNet := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(rawNet)), "+", ",")
+		switch normalizedNet {
+		case "tcp", "udp", "tcp,udp":
+			network = normalizedNet
+		}
+	}
 	result := map[string]any{
-		"network": "tcp,udp",
+		"network": network,
 		"level":   0,
 		"email":   fmt.Sprintf("user-%d-proxy-%d", proxy.UserID, proxy.ID),
 	}
@@ -631,6 +732,10 @@ func (g *ConfigGenerator) generateShadowsocksSettings(proxy *repository.Proxy, s
 
 // generateStreamSettings generates stream settings from proxy settings.
 func (g *ConfigGenerator) generateStreamSettings(ctx context.Context, settings map[string]any, optimizationSettings node.NetworkOptimizationSettings) *StreamSettings {
+	return g.generateStreamSettingsForNode(ctx, settings, optimizationSettings, nil)
+}
+
+func (g *ConfigGenerator) generateStreamSettingsForNode(ctx context.Context, settings map[string]any, optimizationSettings node.NetworkOptimizationSettings, nodeData *repository.Node) *StreamSettings {
 	stream := &StreamSettings{
 		Network: "tcp", // default
 	}
@@ -645,13 +750,28 @@ func (g *ConfigGenerator) generateStreamSettings(ctx context.Context, settings m
 		stream.Security = security
 
 		if security == "tls" {
-			stream.TLSSettings = &TLSSettings{}
+			minVersion := getStringSetting(settings, "min_version")
+			if minVersion == "" {
+				minVersion = "1.2"
+			}
+			rejectUnknownSNI := true
+			if rawReject, exists := settings["reject_unknown_sni"]; exists {
+				if v, ok := rawReject.(bool); ok {
+					rejectUnknownSNI = v
+				}
+			}
+			stream.TLSSettings = &TLSSettings{
+				MinVersion:       minVersion,
+				RejectUnknownSNI: rejectUnknownSNI,
+			}
 
 			if serverName := getStringSetting(settings, "server_name"); serverName != "" {
 				stream.TLSSettings.ServerName = serverName
+			} else if nodeData != nil && strings.TrimSpace(nodeData.TLSDomain) != "" {
+				stream.TLSSettings.ServerName = strings.TrimSpace(nodeData.TLSDomain)
 			}
 
-			stream.TLSSettings.Certificates = g.resolveTLSCertificates(ctx, settings)
+			stream.TLSSettings.Certificates = g.resolveTLSCertificatesForNode(ctx, settings, nodeData)
 
 			if len(stream.TLSSettings.Certificates) == 0 {
 				g.logMissingTLSCertificate(settings)
@@ -660,6 +780,8 @@ func (g *ConfigGenerator) generateStreamSettings(ctx context.Context, settings m
 			// ALPN
 			if alpn := getStringSliceSetting(settings, "alpn"); len(alpn) > 0 {
 				stream.TLSSettings.ALPN = alpn
+			} else {
+				stream.TLSSettings.ALPN = []string{"h2", "http/1.1"}
 			}
 		} else if security == "reality" {
 			stream.RealitySettings = buildRealitySettings(settings)
@@ -796,17 +918,43 @@ func buildStreamSockopt(network string, optimizationSettings node.NetworkOptimiz
 		return nil
 	}
 
-	sockopt := make(map[string]any)
+	sockopt := map[string]any{
+		"tcpNoDelay":           true,
+		"tcpKeepAliveIdle":     60,
+		"tcpKeepAliveInterval": 30,
+	}
 	if settings.XrayTCPFastOpen {
 		sockopt["tcpFastOpen"] = true
 	}
 	if congestion := strings.TrimSpace(settings.XrayTCPCongestion); congestion != "" {
 		sockopt["tcpcongestion"] = congestion
 	}
-	if len(sockopt) == 0 {
+	return sockopt
+}
+
+func (g *ConfigGenerator) resolveTLSCertificatesForNode(ctx context.Context, settings map[string]any, nodeData *repository.Node) []Certificate {
+	if certs := g.resolveTLSCertificates(ctx, settings); len(certs) > 0 {
+		return certs
+	}
+	if nodeData == nil || g.certRepo == nil {
 		return nil
 	}
-	return sockopt
+	if nodeData.CertificateID != nil && *nodeData.CertificateID > 0 {
+		if cert, err := g.certRepo.GetByID(ctx, *nodeData.CertificateID); err == nil && cert != nil &&
+			cert.Status == "active" && !certificateIsExpired(cert) && hasRepositoryCertificateMaterial(cert) {
+			if resolved := buildRepositoryTLSCertificates(cert); len(resolved) > 0 {
+				return resolved
+			}
+		}
+	}
+	if domain := strings.TrimSpace(strings.ToLower(nodeData.TLSDomain)); domain != "" {
+		if cert, _, err := g.findCertificateForDomain(ctx, domain); err == nil && cert != nil {
+			if resolved := buildRepositoryTLSCertificates(cert); len(resolved) > 0 {
+				return resolved
+			}
+		}
+	}
+	return nil
 }
 
 func (g *ConfigGenerator) resolveTLSCertificates(ctx context.Context, settings map[string]any) []Certificate {
@@ -1292,16 +1440,41 @@ func buildRealitySettings(settings map[string]any) map[string]any {
 		}
 	}
 
+	maxTimeDiff := getIntSetting(realitySettings, "maxTimeDiff")
+	if maxTimeDiff <= 0 {
+		maxTimeDiff = getIntSetting(settings, "maxTimeDiff")
+	}
+	if maxTimeDiff <= 0 {
+		maxTimeDiff = 60000
+	}
+	result["maxTimeDiff"] = maxTimeDiff
+	if minClientVer := getStringSetting(realitySettings, "minClientVer"); minClientVer != "" {
+		result["minClientVer"] = minClientVer
+	}
+	if maxClientVer := getStringSetting(realitySettings, "maxClientVer"); maxClientVer != "" {
+		result["maxClientVer"] = maxClientVer
+	}
+
 	return result
 }
 
 // generateOutbounds generates outbound configurations.
 func (g *ConfigGenerator) generateOutbounds() []OutboundConfig {
+	return g.generateOutboundsForNode(nil)
+}
+
+func (g *ConfigGenerator) generateOutboundsForNode(nodeData *repository.Node) []OutboundConfig {
+	domainStrategy := "UseIPv4"
+	if nodeData != nil && (strings.TrimSpace(nodeData.IPv6Address) != "" || isIPv6Host(nodeData.Address)) {
+		domainStrategy = "UseIP"
+	}
 	return []OutboundConfig{
 		{
 			Tag:      "direct",
 			Protocol: "freedom",
-			Settings: map[string]any{},
+			Settings: map[string]any{
+				"domainStrategy": domainStrategy,
+			},
 		},
 		{
 			Tag:      "blocked",

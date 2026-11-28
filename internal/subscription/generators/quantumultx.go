@@ -72,6 +72,11 @@ func (g *QuantumultXGenerator) SupportsProtocol(protocol string) bool {
 	}
 }
 
+func sanitizeQXValue(v string) string {
+	r := strings.NewReplacer(",", " ", "\r", "", "\n", "")
+	return strings.TrimSpace(r.Replace(v))
+}
+
 // generateVMessLine generates a Quantumult X VMess proxy line.
 func (g *QuantumultXGenerator) generateVMessLine(info *ProxyInfo) (string, error) {
 	uuid := GetSettingString(info.Settings, "uuid", "")
@@ -113,7 +118,7 @@ func (g *QuantumultXGenerator) generateVMessLine(info *ProxyInfo) (string, error
 	}
 
 	// Tag (name)
-	parts = append(parts, fmt.Sprintf("tag=%s", info.Name))
+	parts = append(parts, fmt.Sprintf("tag=%s", sanitizeQXValue(info.Name)))
 
 	return strings.Join(parts, ", "), nil
 }
@@ -141,7 +146,7 @@ func (g *QuantumultXGenerator) generateTrojanLine(info *ProxyInfo) (string, erro
 	}
 
 	// Tag (name)
-	parts = append(parts, fmt.Sprintf("tag=%s", info.Name))
+	parts = append(parts, fmt.Sprintf("tag=%s", sanitizeQXValue(info.Name)))
 
 	return strings.Join(parts, ", "), nil
 }
@@ -166,7 +171,7 @@ func (g *QuantumultXGenerator) generateShadowsocksLine(info *ProxyInfo) (string,
 	}
 
 	// Tag (name)
-	parts = append(parts, fmt.Sprintf("tag=%s", info.Name))
+	parts = append(parts, fmt.Sprintf("tag=%s", sanitizeQXValue(info.Name)))
 
 	return strings.Join(parts, ", "), nil
 }

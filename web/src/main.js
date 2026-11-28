@@ -1,72 +1,20 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import {
-  ElAlert,
-  ElAvatar,
-  ElBadge,
-  ElButton,
-  ElButtonGroup,
-  ElCard,
-  ElCheckbox,
-  ElCheckboxGroup,
-  ElCol,
-  ElCollapse,
-  ElCollapseItem,
-  ElDatePicker,
-  ElDescriptions,
-  ElDescriptionsItem,
-  ElDialog,
-  ElDivider,
-  ElDrawer,
-  ElDropdown,
-  ElDropdownItem,
-  ElDropdownMenu,
-  ElEmpty,
-  ElForm,
-  ElFormItem,
-  ElIcon,
-  ElInput,
-  ElInputNumber,
-  ElLink,
-  ElLoading,
-  ElMenu,
-  ElMenuItem,
-  ElOption,
-  ElPagination,
-  ElPopover,
-  ElProgress,
-  ElRadio,
-  ElRadioButton,
-  ElRadioGroup,
-  ElRow,
-  ElSelect,
-  ElSkeleton,
-  ElSlider,
-  ElStep,
-  ElSteps,
-  ElSubMenu,
-  ElSwitch,
-  ElTabPane,
-  ElTable,
-  ElTableColumn,
-  ElTabs,
-  ElTag,
-  ElTimeline,
-  ElTimelineItem,
-  ElTooltip,
-  ElTransfer,
-  ElUpload,
-} from 'element-plus'
-// On-demand Element Plus styles (base + dark variables + used components only).
-// DO NOT import 'element-plus/dist/index.css' here; run `npm run scan:ep` to
-// keep this list aligned with the components actually used in the app.
-import './element-plus-styles'
+import { ElLoading } from 'element-plus'
+// Base variables, dark mode tokens, and imperative service styles only.
+// Template components (<el-button>, <el-table>, etc.) and their CSS are
+// auto-imported per route by unplugin-vue-components (ElementPlusResolver).
+import 'element-plus/theme-chalk/base.css'
+import 'element-plus/theme-chalk/dark/css-vars.css'
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
+import 'element-plus/es/components/notification/style/css'
+import 'element-plus/es/components/loading/style/css'
 import App from './App.vue'
 import './assets/styles/main.css'
 import './assets/styles/base.scss'
 import './styles/theme.css'
 import './styles/responsive.css'
-import './styles/admin-ui.css'
 import './styles/dark-mode-fixes.css'
 import router from './router'
 import { initializeViewportScaling } from './composables/useViewport'
@@ -87,63 +35,6 @@ initializeViewportScaling()
 // 创建Vue实例和状态管理
 const app = createApp(App)
 const pinia = createPinia()
-const elementPlusPlugins = [
-  ElAlert,
-  ElAvatar,
-  ElBadge,
-  ElButton,
-  ElButtonGroup,
-  ElCard,
-  ElCheckbox,
-  ElCheckboxGroup,
-  ElCol,
-  ElCollapse,
-  ElCollapseItem,
-  ElDatePicker,
-  ElDescriptions,
-  ElDescriptionsItem,
-  ElDialog,
-  ElDivider,
-  ElDrawer,
-  ElDropdown,
-  ElDropdownItem,
-  ElDropdownMenu,
-  ElEmpty,
-  ElForm,
-  ElFormItem,
-  ElIcon,
-  ElInput,
-  ElInputNumber,
-  ElLink,
-  ElLoading,
-  ElMenu,
-  ElMenuItem,
-  ElOption,
-  ElPagination,
-  ElPopover,
-  ElProgress,
-  ElRadio,
-  ElRadioButton,
-  ElRadioGroup,
-  ElRow,
-  ElSelect,
-  ElSkeleton,
-  ElSlider,
-  ElStep,
-  ElSteps,
-  ElSubMenu,
-  ElSwitch,
-  ElTabPane,
-  ElTable,
-  ElTableColumn,
-  ElTabs,
-  ElTag,
-  ElTimeline,
-  ElTimelineItem,
-  ElTooltip,
-  ElTransfer,
-  ElUpload,
-]
 
 // 安装全局错误处理器
 installGlobalErrorHandler(app)
@@ -151,10 +42,10 @@ installGlobalErrorHandler(app)
 // 使用插件
 app.use(router)
 app.use(pinia)
-elementPlusPlugins.forEach((plugin) => app.use(plugin))
+app.use(ElLoading)
 
 // 初始化SSE连接监听Xray版本事件
 xrayEventSource.init()
 
 // 挂载应用
-app.mount('#app') 
+app.mount('#app')

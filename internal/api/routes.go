@@ -143,6 +143,9 @@ func (r *Router) Setup() {
 	// Global middleware
 	r.engine.Use(middleware.Recovery(r.logger))
 	r.engine.Use(middleware.SecureHeaders())
+	if r.config.Server.StaticPath != "" {
+		r.engine.Use(middleware.PrecompressedStatic(r.config.Server.StaticPath, r.config.Server.BasePath))
+	}
 	r.engine.Use(middleware.Compression())
 	r.engine.Use(middleware.LoggerWithService(r.logger, r.logService))
 	r.engine.Use(middleware.CORS(r.config.Server.CORSOrigins))
@@ -464,12 +467,14 @@ func (r *Router) Setup() {
 		WithAuditService(auditSvc).
 		WithPublicURLProvider(r.deployPublicURL).
 		WithCertificateAutomation(r.repos.Certificate, r.certificateService).
-		WithCloudflareNodeDNS()
+		WithCloudflareNodeDNS().
+		WithCloudflareSettingsService(r.settingsService)
 
 	// Add cache support for async diagnosis if available
 	if r.cache != nil {
 		nodeHandler = nodeHandler.WithCache(r.cache)
 	}
+	nodeAgentHandler.WithIPv6UpdatedHook(nodeHandler.SyncNodeAccessDomain)
 	nodeNameSuggestionHandler := handlers.NewNodeNameSuggestionHandler(r.logger, geoService)
 	nodeGroupHandler := handlers.NewNodeGroupHandler(nodeGroupService, r.logger).WithAuditService(auditSvc)
 	nodeHealthHandler := handlers.NewNodeHealthHandler(r.nodeHealthChecker, r.repos.HealthCheck, r.repos.Node, r.logger)
@@ -477,8 +482,11 @@ func (r *Router) Setup() {
 	nodeDeployHandler := handlers.NewNodeDeployHandler(nodeDeployService, nodeService, r.config, r.logger).
 		WithPublicURLProvider(r.deployPublicURL).
 		WithEntitlementService(r.entitlementService).
+		WithDeploySuccessHook(nodeHandler.SyncNodeAccessDomain).
 		WithAuditService(auditSvc)
 	nodeNetworkOptimizationHandler := handlers.NewNodeNetworkOptimizationHandler(r.repos.Node, nodeDeployService, r.nodeRecoveryTracker, r.logger).
+		WithAuditService(auditSvc)
+	nodeIPQualityHandler := handlers.NewNodeIPQualityHandler(r.repos.Node, nodeDeployService, r.logger).
 		WithAuditService(auditSvc)
 	agentDownloadHandler := handlers.NewAgentDownloadHandler(r.logger)
 	if r.nodeHealthChecker != nil {
@@ -625,6 +633,7 @@ func (r *Router) Setup() {
 				proxies.GET("", authMiddleware.RequirePermission("proxy:read"), proxyHandler.List)
 				proxies.POST("", authMiddleware.RequirePermission("proxy:write"), proxyHandler.Create)
 				proxies.POST("/batch", authMiddleware.RequirePermission("proxy:write"), proxyHandler.BatchOperation)
+				proxies.POST("/reality-keypair", authMiddleware.RequirePermission("proxy:write"), proxyHandler.GenerateRealityKeypair)
 				proxies.GET("/:id", authMiddleware.RequirePermission("proxy:read"), proxyHandler.Get)
 				proxies.PUT("/:id", authMiddleware.RequirePermission("proxy:write"), proxyHandler.Update)
 				proxies.DELETE("/:id", authMiddleware.RequirePermission("proxy:write"), proxyHandler.Delete)
@@ -705,6 +714,7 @@ func (r *Router) Setup() {
 				settingsRoutes.PUT("", authMiddleware.RequirePermission("system:write"), settingsHandler.UpdateSettings)
 				settingsRoutes.POST("/test-email", authMiddleware.RequirePermission("system:write"), settingsHandler.TestEmail)
 				settingsRoutes.POST("/test-tunnel", authMiddleware.RequirePermission("system:write"), settingsHandler.TestTunnel)
+				settingsRoutes.POST("/test-cloudflare-dns", authMiddleware.RequirePermission("system:write"), settingsHandler.TestCloudflareDNS)
 				settingsRoutes.POST("/test-db", authMiddleware.RequirePermission("system:write"), settingsHandler.TestDatabase)
 				settingsRoutes.POST("/backup-db", authMiddleware.RequirePermission("system:write"), settingsHandler.BackupDatabase)
 				settingsRoutes.POST("/migrate-db", authMiddleware.RequirePermission("system:write"), settingsHandler.MigrateDatabase)
@@ -1013,6 +1023,8 @@ func (r *Router) Setup() {
 				adminNodes.POST("/:id/network-optimization/inspect", authMiddleware.RequirePermission("system:write"), nodeNetworkOptimizationHandler.Inspect)
 				adminNodes.POST("/:id/network-optimization/apply", authMiddleware.RequirePermission("system:write"), nodeNetworkOptimizationHandler.Apply)
 				adminNodes.POST("/:id/network-optimization/rollback", authMiddleware.RequirePermission("system:write"), nodeNetworkOptimizationHandler.Rollback)
+				adminNodes.GET("/:id/ip-quality", authMiddleware.RequirePermission("system:read"), nodeIPQualityHandler.Get)
+				adminNodes.POST("/:id/ip-quality/run", authMiddleware.RequirePermission("system:write"), nodeIPQualityHandler.Run)
 				adminNodes.PUT("/:id", authMiddleware.RequirePermission("system:write"), nodeHandler.Update)
 				adminNodes.DELETE("/:id", authMiddleware.RequirePermission("system:write"), nodeHandler.Delete)
 				adminNodes.PUT("/:id/status", authMiddleware.RequirePermission("system:write"), nodeHandler.UpdateStatus)
@@ -1497,6 +1509,12 @@ func (r *Router) applyDynamicSystemSettings(systemSettings *settings.SystemSetti
 	if r.notificationService != nil {
 		r.notificationService.UpdateConfig(r.buildNotificationConfig(systemSettings))
 	}
+
+	settings.ApplyCloudflareProcessEnv(
+		systemSettings.CloudflareAPIToken,
+		systemSettings.CloudflareZoneID,
+		systemSettings.CloudflareAccountID,
+	)
 
 	return nil
 }

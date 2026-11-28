@@ -24,25 +24,25 @@ make deploy-panel
 make deploy-agent PANEL_URL=https://panel.example.com NODE_TOKEN=xxx
 
 # 或使用脚本
-./scripts/quick-deploy.sh panel
-./scripts/quick-deploy.sh agent https://panel.example.com token
+./scripts/deploy/quick-deploy.sh panel
+./scripts/deploy/quick-deploy.sh agent https://panel.example.com token
 ```
 
 ### 运维
 
 ```bash
 # 健康检查
-./scripts/health-check.sh all
+./scripts/ops/health-check.sh all
 
 # 备份
-./scripts/backup.sh all
+./scripts/ops/backup.sh all
 
 # 恢复
-./scripts/backup.sh restore backups/database/xxx.sql.gz
+./scripts/ops/backup.sh restore backups/database/xxx.sql.gz
 
 # 日志管理
-./scripts/log-rotate.sh analyze
-./scripts/log-rotate.sh rotate
+./scripts/ops/log-rotate.sh analyze
+./scripts/ops/log-rotate.sh rotate
 ```
 
 ### 测试
@@ -52,7 +52,7 @@ make deploy-agent PANEL_URL=https://panel.example.com NODE_TOKEN=xxx
 make api-test ADMIN_TOKEN=xxx
 
 # 数据库验证
-./scripts/verify-migration.sh
+./scripts/ops/health-check.sh panel
 
 # 单元测试
 make test
@@ -323,10 +323,10 @@ export KEEP_DAYS=30
 crontab -e
 
 # 推荐任务
-*/5 * * * * cd /path/to/vpanel && ./scripts/health-check.sh all >> /var/log/vpanel-health.log 2>&1
-0 2 * * * cd /path/to/vpanel && ./scripts/log-rotate.sh rotate
-0 3 * * * cd /path/to/vpanel && ./scripts/backup.sh all
-0 4 * * 0 cd /path/to/vpanel && ./scripts/backup.sh clean
+*/5 * * * * cd /path/to/vpanel && ./scripts/ops/health-check.sh all >> /var/log/vpanel-health.log 2>&1
+0 2 * * * cd /path/to/vpanel && ./scripts/ops/log-rotate.sh rotate
+0 3 * * * cd /path/to/vpanel && ./scripts/ops/backup.sh all
+0 4 * * 0 cd /path/to/vpanel && ./scripts/ops/backup.sh clean
 ```
 
 ---
@@ -371,9 +371,9 @@ crontab -e
 make help
 
 # 查看脚本帮助
-./scripts/health-check.sh
-./scripts/backup.sh
-./scripts/log-rotate.sh
+./scripts/ops/health-check.sh
+./scripts/ops/backup.sh
+./scripts/ops/log-rotate.sh
 ```
 
 ---

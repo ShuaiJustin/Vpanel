@@ -567,6 +567,12 @@
           </el-collapse>
         </el-card>
 
+        <NodeIPQualityPanel
+          v-if="activeWorkspace === 'ip_quality' && node?.id"
+          :node-id="node.id"
+          :ssh-payload="getNetworkOptimizationSSHPayload()"
+        />
+
         <el-card
           v-if="activeWorkspace === 'events'"
           shadow="never"
@@ -786,6 +792,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
 import PageSectionHeader from '@/components/PageSectionHeader.vue'
+import NodeIPQualityPanel from '@/components/NodeIPQualityPanel.vue'
 import { nodesApi } from '@/api'
 import {
   formatCoreVersion,
@@ -901,6 +908,7 @@ const coreControlPending = computed(() => ['queued', 'dispatched'].includes(core
 const workspaceOptions = Object.freeze([
   { value: 'core', label: '内核管理' },
   { value: 'network', label: '网络优化' },
+  { value: 'ip_quality', label: 'IP 质量体检' },
   { value: 'events', label: '操作记录' }
 ])
 const networkDialogWidth = computed(() => (isMobile.value ? 'calc(100vw - 24px)' : '720px'))
@@ -908,6 +916,7 @@ const activeWorkspaceDescription = computed(() => {
   const descriptions = {
     core: '集中处理 Xray 状态、进程控制与配置同步，避免在详情页分散操作。',
     network: '先在这里整理草稿，再决定检测、应用或回滚网络优化策略。',
+    ip_quality: '通过 SSH 运行 xykt/IPQuality 检测节点出口 IP 归属、风控评分、流媒体与 AI 解锁状态。',
     events: '查看节点最近的恢复、同步和自动调度记录，便于回溯变更。'
   }
   return descriptions[activeWorkspace.value] || descriptions.core
@@ -927,9 +936,14 @@ const summaryCards = computed(() => {
     {
       key: 'address',
       label: '节点地址',
-      value: node.value.address || '-',
+      value: node.value.access_domain || node.value.address || '-',
       valueClass: 'summary-value-address',
-      meta: `Agent 端口 ${node.value.port} · ${node.value.region || '未设置地区'}`,
+      meta: [
+        node.value.address && node.value.access_domain && node.value.access_domain !== node.value.address ? `IP ${node.value.address}` : '',
+        node.value.ipv6_address ? `IPv6 ${node.value.ipv6_address}` : '',
+        `Agent 端口 ${node.value.port}`,
+        node.value.region || '未设置地区'
+      ].filter(Boolean).join(' · '),
       metaTitle: '',
       primary: true
     },

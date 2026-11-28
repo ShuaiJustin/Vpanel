@@ -143,7 +143,7 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 	if network := settings.GetString("network"); network != "" {
 		params.Set("type", network)
 	}
-	if sni := settings.GetString("sni"); sni != "" {
+	if sni := proxy.ResolveSNI(settings.Settings); sni != "" {
 		params.Set("sni", sni)
 	}
 	if alpn := settings.GetString("alpn"); alpn != "" {
@@ -155,13 +155,31 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 	if host := settings.GetString("host"); host != "" {
 		params.Set("host", host)
 	}
+	if strings.EqualFold(settings.GetString("network"), "grpc") {
+		if serviceName := settings.GetString("serviceName"); serviceName != "" {
+			params.Set("serviceName", serviceName)
+		}
+		if mode := settings.GetString("mode"); mode != "" {
+			params.Set("mode", mode)
+		} else {
+			params.Set("mode", "gun")
+		}
+	}
 	if pbk := settings.GetString("pbk"); pbk != "" {
 		params.Set("pbk", pbk)
 	}
 	if sid := settings.GetString("sid"); sid != "" {
 		params.Set("sid", sid)
 	}
-	if fp := settings.GetString("fp"); fp != "" {
+	fp := settings.GetString("fp")
+	if fp == "" {
+		fp = settings.GetString("fingerprint")
+	}
+	security := settings.GetString("security")
+	if fp == "" && (strings.EqualFold(security, "reality") || strings.EqualFold(security, "tls")) {
+		fp = "chrome"
+	}
+	if fp != "" {
 		params.Set("fp", fp)
 	}
 	if settings.GetBool("allowInsecure") {
@@ -273,10 +291,27 @@ func (p *Protocol) Validate(settings *proxy.Settings) error {
 	}
 
 	// Validate security type
-	security := settings.GetString("security")
+	security := strings.ToLower(strings.TrimSpace(settings.GetString("security")))
 	validSecurities := map[string]bool{"": true, "none": true, "tls": true, "reality": true}
 	if !validSecurities[security] {
 		return errors.NewValidationError("invalid security type", nil)
+	}
+
+	// Validate flow compatibility (xtls-rprx-vision only works over tcp + tls/reality)
+	flow := strings.TrimSpace(settings.GetString("flow"))
+	if flow != "" {
+		switch flow {
+		case "xtls-rprx-vision", "xtls-rprx-vision-udp443":
+			network := strings.ToLower(strings.TrimSpace(settings.GetString("network")))
+			if network != "" && network != "tcp" {
+				return errors.NewValidationError("xtls-rprx-vision flow only supports tcp network", nil)
+			}
+			if security != "tls" && security != "reality" {
+				return errors.NewValidationError("xtls-rprx-vision flow requires tls or reality security", nil)
+			}
+		default:
+			return errors.NewValidationError("unsupported vless flow: "+flow, nil)
+		}
 	}
 
 	return nil

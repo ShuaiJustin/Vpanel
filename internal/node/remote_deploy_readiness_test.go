@@ -68,3 +68,9 @@ func TestManualDeployScriptChecksReadinessBeforeSuccess(t *testing.T) {
 	script := service.GetDeployScript("https://panel.example.com", "node-token", 19443)
 	require.Contains(t, script, "HEALTH_PORT=19443\n(\n"+verifyAgentReadinessScript+"\n)\n\necho")
 }
+
+func TestParseRemotePublicIPv6(t *testing.T) {
+	raw := "fe80::1/64\nfd00::1234/64\n2001:db8::1/64\n2606:4700:4700::1111/64\n"
+	require.Equal(t, "2606:4700:4700::1111", parseRemotePublicIPv6(raw, "198.51.100.10"))
+	require.Equal(t, "", parseRemotePublicIPv6(raw, "2606:4700:4700::1111"))
+}

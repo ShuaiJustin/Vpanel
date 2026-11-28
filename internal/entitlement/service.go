@@ -131,16 +131,16 @@ func (s *Service) WithConfigSyncHook(hook func(nodeID int64, source, reason stri
 // EvaluateAccess resolves the user's effective access state.
 // If the user has no active paid subscription, the first portal access auto-activates one trial when enabled.
 func (s *Service) EvaluateAccess(ctx context.Context, userID int64) (*AccessState, error) {
-	return s.evaluateAccess(ctx, userID, true)
+	return s.evaluateAccess(ctx, userID, true, true)
 }
 
 // EvaluateExistingAccess resolves the user's current access state without auto-activating a trial.
 // This is safe to use in read-only paths such as node config generation.
 func (s *Service) EvaluateExistingAccess(ctx context.Context, userID int64) (*AccessState, error) {
-	return s.evaluateAccess(ctx, userID, false)
+	return s.evaluateAccess(ctx, userID, false, true)
 }
 
-func (s *Service) evaluateAccess(ctx context.Context, userID int64, allowAutoActivateTrial bool) (*AccessState, error) {
+func (s *Service) evaluateAccess(ctx context.Context, userID int64, allowAutoActivateTrial, allowCleanup bool) (*AccessState, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -153,13 +153,21 @@ func (s *Service) evaluateAccess(ctx context.Context, userID int64, allowAutoAct
 	}
 
 	if !user.Enabled {
-		if cleanupErr := s.cleanupRevokedUserRuntime(ctx, userID, "entitlement_user_disabled", "disabled user revoked user proxy runtime", false); cleanupErr != nil {
-			s.logger.Warn("failed to cleanup disabled user runtime resources",
-				logger.Err(cleanupErr),
-				logger.UserID(userID),
-			)
+		if allowCleanup {
+			if cleanupErr := s.cleanupRevokedUserRuntime(ctx, userID, "entitlement_user_disabled", "disabled user revoked user proxy runtime", false); cleanupErr != nil {
+				s.logger.Warn("failed to cleanup disabled user runtime resources",
+					logger.Err(cleanupErr),
+					logger.UserID(userID),
+				)
+			}
 		}
 		return state, errors.NewForbiddenError("user account is disabled")
+	}
+
+	if strings.EqualFold(strings.TrimSpace(user.Role), "admin") {
+		state.HasActiveSubscription = true
+		state.accessGranted = true
+		return state, nil
 	}
 
 	now := time.Now()
@@ -215,7 +223,7 @@ func (s *Service) evaluateAccess(ctx context.Context, userID int64, allowAutoAct
 		}
 	}
 
-	if expiredTrialRequiresCleanup {
+	if allowCleanup && expiredTrialRequiresCleanup {
 		if cleanupErr := s.cleanupRevokedUserRuntime(ctx, userID, "entitlement_trial_cleanup", "expired trial revoked user proxy runtime", false); cleanupErr != nil {
 			s.logger.Warn("failed to cleanup expired trial runtime resources",
 				logger.Err(cleanupErr),
@@ -224,7 +232,7 @@ func (s *Service) evaluateAccess(ctx context.Context, userID int64, allowAutoAct
 		}
 	}
 
-	if user.ExpiresAt != nil && now.After(*user.ExpiresAt) && !state.HasActiveSubscription && !state.HasActiveTrial {
+	if allowCleanup && user.ExpiresAt != nil && now.After(*user.ExpiresAt) && !state.HasActiveSubscription && !state.HasActiveTrial {
 		if cleanupErr := s.cleanupRevokedUserRuntime(ctx, userID, "entitlement_subscription_cleanup", "expired subscription revoked user proxy runtime", true); cleanupErr != nil {
 			s.logger.Warn("failed to cleanup expired subscription runtime resources",
 				logger.Err(cleanupErr),
@@ -595,7 +603,7 @@ func (s *Service) ProvisionNodeProxies(ctx context.Context, nodeID int64) (*Node
 				continue
 			}
 
-			proxyModel, provisionErr := s.ensureAutoProvisionedProxyOnNode(ctx, user.ID, nodeID)
+			proxyModel, provisionErr := s.ensureAutoProvisionedProxyOnNodeWithSync(ctx, user.ID, nodeID, false)
 			if provisionErr != nil {
 				s.logger.Warn("failed to provision proxy on newly available node",
 					logger.Err(provisionErr),
@@ -613,6 +621,10 @@ func (s *Service) ProvisionNodeProxies(ctx context.Context, nodeID int64) (*Node
 		if len(users) < pageLimit {
 			break
 		}
+	}
+
+	if result.Created > 0 && s.configSyncHook != nil {
+		s.configSyncHook(nodeID, "entitlement_node_provision", "auto provisioned proxies for newly available node")
 	}
 
 	return result, nil
@@ -1019,10 +1031,36 @@ func (s *Service) ensureAutoProvisionedProxyOnNode(ctx context.Context, userID, 
 		}
 	}
 
-	return s.createAutoProvisionedProxy(ctx, userID, nodeID)
+	return s.createAutoProvisionedProxyWithSync(ctx, userID, nodeID, true)
+}
+
+func (s *Service) ensureAutoProvisionedProxyOnNodeWithSync(ctx context.Context, userID, nodeID int64, triggerSync bool) (*repository.Proxy, error) {
+	if !s.canAutoProvisionDefaultProxy() {
+		return nil, nil
+	}
+
+	s.provisionMu.Lock()
+	defer s.provisionMu.Unlock()
+
+	existing, err := s.proxyRepo.GetByUserID(ctx, userID, 10000, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, proxyModel := range enabledOnly(existing) {
+		if proxyModel.NodeID != nil && *proxyModel.NodeID == nodeID {
+			return proxyModel, nil
+		}
+	}
+
+	return s.createAutoProvisionedProxyWithSync(ctx, userID, nodeID, triggerSync)
 }
 
 func (s *Service) createAutoProvisionedProxy(ctx context.Context, userID, nodeID int64) (*repository.Proxy, error) {
+	return s.createAutoProvisionedProxyWithSync(ctx, userID, nodeID, true)
+}
+
+func (s *Service) createAutoProvisionedProxyWithSync(ctx context.Context, userID, nodeID int64, triggerSync bool) (*repository.Proxy, error) {
 	node, err := s.nodeRepo.GetByID(ctx, nodeID)
 	if err != nil {
 		return nil, err
@@ -1033,7 +1071,7 @@ func (s *Service) createAutoProvisionedProxy(ctx context.Context, userID, nodeID
 		return nil, err
 	}
 
-	port, err := s.allocateAutoProvisionPort(ctx, userID)
+	port, err := s.allocateAutoProvisionPort(ctx, node.ID, userID, node.Port)
 	if err != nil {
 		return nil, err
 	}
@@ -1090,7 +1128,7 @@ func (s *Service) createAutoProvisionedProxy(ctx context.Context, userID, nodeID
 		)
 	}
 
-	if s.configSyncHook != nil {
+	if triggerSync && s.configSyncHook != nil {
 		s.configSyncHook(node.ID, "entitlement_auto_provision", "auto provisioned default proxy for entitled user")
 	}
 
@@ -1165,16 +1203,33 @@ func (s *Service) reconcileUserAutoProvisionedProxy(ctx context.Context, proxyMo
 		}
 		return nil, err
 	}
-	if !nodeSupportsAutoProvisionTLS(node) {
-		return proxyModel, nil
-	}
-
 	settingsCopy := cloneSettings(proxyModel.Settings)
 	currentSettings, normalizeErr := proxylib.NormalizeSettings(proxyModel.Protocol, settingsCopy)
 	if normalizeErr != nil {
 		currentSettings = settingsCopy
 	}
-	desiredSettings, err := proxylib.NormalizeSettings(proxyModel.Protocol, applyAutoProvisionNodeSecurity(node, proxyModel.Protocol, cloneSettings(currentSettings)))
+	var targetRaw map[string]any
+	if !nodeSupportsAutoProvisionTLS(node) {
+		sec, _ := currentSettings["security"].(string)
+		if !strings.EqualFold(strings.TrimSpace(sec), "tls") {
+			return proxyModel, nil
+		}
+		targetRaw = cloneSettings(currentSettings)
+		if strings.EqualFold(proxyModel.Protocol, "vless") {
+			targetRaw, err = newAutoProvisionRealitySettings(targetRaw)
+			if err != nil {
+				return nil, errors.NewInternalError("failed to migrate auto provisioned vless proxy from TLS to REALITY", err)
+			}
+		} else {
+			targetRaw["security"] = "none"
+			delete(targetRaw, "sni")
+			delete(targetRaw, "server_name")
+			delete(targetRaw, "tls_settings")
+		}
+	} else {
+		targetRaw = applyAutoProvisionNodeSecurity(node, proxyModel.Protocol, cloneSettings(currentSettings))
+	}
+	desiredSettings, err := proxylib.NormalizeSettings(proxyModel.Protocol, targetRaw)
 	if err != nil {
 		return nil, errors.NewInternalError("failed to normalize reconciled auto provisioned proxy settings", err)
 	}
@@ -1237,9 +1292,15 @@ func (s *Service) canAutoProvisionDefaultProxy() bool {
 
 func (s *Service) selectAutoProvisionProtocol(ctx context.Context, node *repository.Node) (string, proxylib.Protocol, error) {
 	preferredProtocols := preferredAutoProvisionProtocols(node.Protocols, s.autoProvisionProtocolPreference(ctx))
+	isAllowed := func(protocolName string) bool {
+		if s.settingsService != nil && !s.settingsService.IsProtocolEnabled(ctx, protocolName) {
+			return false
+		}
+		return true
+	}
 	if nodeSupportsAutoProvisionTLS(node) {
 		for _, protocolName := range preferredProtocols {
-			if !protocolSupportsAutoProvisionTLS(protocolName) {
+			if !isAllowed(protocolName) || !protocolSupportsAutoProvisionTLS(protocolName) {
 				continue
 			}
 			protocol, ok := s.proxyManager.GetProtocol(protocolName)
@@ -1250,6 +1311,9 @@ func (s *Service) selectAutoProvisionProtocol(ctx context.Context, node *reposit
 	}
 
 	for _, protocolName := range preferredProtocols {
+		if !isAllowed(protocolName) {
+			continue
+		}
 		protocol, ok := s.proxyManager.GetProtocol(protocolName)
 		if ok {
 			return protocolName, protocol, nil
@@ -1277,17 +1341,39 @@ func (s *Service) autoProvisionProtocolPreference(ctx context.Context) []string 
 	return append([]string{}, settings.ProtocolPriority...)
 }
 
-func (s *Service) allocateAutoProvisionPort(ctx context.Context, userID int64) (int, error) {
+func (s *Service) allocateAutoProvisionPort(ctx context.Context, nodeID, userID int64, reservedPort int) (int, error) {
 	totalPorts := autoProvisionPortMax - autoProvisionPortMin + 1
 	start := autoProvisionPortMin + int(userID%int64(totalPorts))
 
-	for offset := 0; offset < totalPorts; offset++ {
-		port := autoProvisionPortMin + (start-autoProvisionPortMin+offset)%totalPorts
-		existing, err := s.proxyRepo.GetByPort(ctx, port)
+	used := make(map[int]struct{})
+	if reservedPort > 0 {
+		used[reservedPort] = struct{}{}
+	}
+	if lister, ok := s.proxyRepo.(interface {
+		ListUsedPortsByNode(ctx context.Context, nodeID int64) ([]int, error)
+	}); ok && nodeID > 0 {
+		ports, err := lister.ListUsedPortsByNode(ctx, nodeID)
 		if err != nil {
 			return 0, err
 		}
-		if existing == nil {
+		for _, p := range ports {
+			used[p] = struct{}{}
+		}
+	} else if nodeID > 0 {
+		nodeProxies, err := s.proxyRepo.GetByNodeID(ctx, nodeID)
+		if err != nil {
+			return 0, err
+		}
+		for _, p := range nodeProxies {
+			if p != nil {
+				used[p.Port] = struct{}{}
+			}
+		}
+	}
+
+	for offset := 0; offset < totalPorts; offset++ {
+		port := autoProvisionPortMin + (start-autoProvisionPortMin+offset)%totalPorts
+		if _, taken := used[port]; !taken {
 			return port, nil
 		}
 	}

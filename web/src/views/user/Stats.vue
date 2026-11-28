@@ -178,7 +178,10 @@
         v-else
         class="chart-container"
       >
-        <canvas ref="trafficChart" />
+        <div
+          ref="trafficChart"
+          style="width: 100%; height: 100%;"
+        />
       </div>
     </el-card>
 
@@ -256,7 +259,10 @@
             v-else
             class="protocol-chart"
           >
-            <canvas ref="protocolChart" />
+            <div
+              ref="protocolChart"
+              style="width: 100%; height: 100%;"
+            />
           </div>
         </el-card>
       </el-col>
@@ -318,39 +324,23 @@ import {
   Download, Upload, DataLine, Connection, Loading 
 } from '@element-plus/icons-vue'
 import { usePortalStatsStore } from '@/stores/portalStats'
-import {
-  ArcElement,
-  BarController,
-  BarElement,
-  CategoryScale,
-  Chart as ChartJS,
-  DoughnutController,
-  Filler,
-  Legend,
-  LineController,
-  LineElement,
-  LinearScale,
-  PointElement,
-  Tooltip,
-} from 'chart.js'
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { extractErrorMessage } from '@/utils/entitlement'
 import { useViewport } from '@/composables/useViewport'
 import { buildPortalStatsParams, formatTrafficBytes } from '@/utils/traffic'
 
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  LineElement,
-  PointElement,
-  ArcElement,
-  Tooltip,
-  Legend,
-  Filler,
-  BarController,
-  LineController,
-  DoughnutController,
-)
+echarts.use([
+  BarChart,
+  LineChart,
+  PieChart,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  CanvasRenderer,
+])
 
 const statsStore = usePortalStatsStore()
 const { isMobile } = useViewport()
@@ -499,105 +489,94 @@ function renderTrafficChart() {
   if (!trafficChart.value) return
 
   if (trafficChartInstance) {
-    trafficChartInstance.destroy()
+    trafficChartInstance.dispose()
   }
 
-  const ctx = trafficChart.value.getContext('2d')
-  trafficChartInstance = new ChartJS(ctx, {
-    type: chartType.value,
-    data: {
-      labels: chartData.value.labels,
-      datasets: [
-        {
-          label: '上传',
-          data: chartData.value.upload,
-          borderColor: '#67c23a',
-          backgroundColor: chartType.value === 'bar' ? 'rgba(103, 194, 58, 0.5)' : 'rgba(103, 194, 58, 0.1)',
-          fill: chartType.value === 'line',
-          tension: 0.4
-        },
-        {
-          label: '下载',
-          data: chartData.value.download,
-          borderColor: '#409eff',
-          backgroundColor: chartType.value === 'bar' ? 'rgba(64, 158, 255, 0.5)' : 'rgba(64, 158, 255, 0.1)',
-          fill: chartType.value === 'line',
-          tension: 0.4
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: {
-          position: 'top'
-        },
-        tooltip: {
-          callbacks: {
-            label: (context) => {
-              return `${context.dataset.label}: ${formatTraffic(context.raw)}`
-            }
-          }
-        }
-      },
-      scales: {
-        y: {
-          beginAtZero: true,
-          ticks: {
-            callback: (value) => formatTraffic(value)
-          }
-        }
+  trafficChartInstance = echarts.init(trafficChart.value)
+  const isLine = chartType.value === 'line'
+  trafficChartInstance.setOption({
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params) => {
+        if (!Array.isArray(params) || !params.length) return ''
+        const lines = [params[0].axisValueLabel || '']
+        params.forEach((p) => {
+          lines.push(`${p.marker}${p.seriesName}: ${formatTraffic(p.value)}`)
+        })
+        return lines.join('<br/>')
       }
-    }
+    },
+    legend: { top: 0 },
+    grid: { left: 16, right: 16, top: 36, bottom: 16, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: chartData.value.labels,
+      boundaryGap: !isLine
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: {
+        formatter: (value) => formatTraffic(value)
+      }
+    },
+    series: [
+      {
+        name: '上传',
+        type: chartType.value,
+        data: chartData.value.upload,
+        smooth: isLine,
+        itemStyle: { color: '#67c23a' },
+        areaStyle: isLine ? { color: 'rgba(103, 194, 58, 0.12)' } : undefined
+      },
+      {
+        name: '下载',
+        type: chartType.value,
+        data: chartData.value.download,
+        smooth: isLine,
+        itemStyle: { color: '#409eff' },
+        areaStyle: isLine ? { color: 'rgba(64, 158, 255, 0.12)' } : undefined
+      }
+    ]
   })
 }
 
 function renderProtocolChart() {
   if (!protocolChart.value || protocolUsage.value.length === 0) {
     if (protocolChartInstance) {
-      protocolChartInstance.destroy()
+      protocolChartInstance.dispose()
       protocolChartInstance = null
     }
     return
   }
 
   if (protocolChartInstance) {
-    protocolChartInstance.destroy()
+    protocolChartInstance.dispose()
   }
 
-  const ctx = protocolChart.value.getContext('2d')
-  protocolChartInstance = new ChartJS(ctx, {
-    type: 'doughnut',
-    data: {
-      labels: protocolUsage.value.map(p => p.protocol),
-      datasets: [{
-        data: protocolUsage.value.map(p => p.traffic),
-        backgroundColor: [
-          '#409eff',
-          '#67c23a',
-          '#e6a23c',
-          '#f56c6c',
-          '#909399'
-        ]
-      }]
+  protocolChartInstance = echarts.init(protocolChart.value)
+  protocolChartInstance.setOption({
+    color: ['#409eff', '#67c23a', '#e6a23c', '#f56c6c', '#909399'],
+    tooltip: {
+      trigger: 'item',
+      formatter: (p) => `${p.name}: ${formatTraffic(p.value)} (${p.percent}%)`
     },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: {
-          position: 'right'
-        },
-        tooltip: {
-          callbacks: {
-            label: (context) => {
-              return `${context.label}: ${formatTraffic(context.raw)}`
-            }
-          }
-        }
+    legend: {
+      orient: 'vertical',
+      right: 8,
+      top: 'middle'
+    },
+    series: [
+      {
+        type: 'pie',
+        radius: ['48%', '74%'],
+        center: ['36%', '50%'],
+        label: { show: false },
+        data: protocolUsage.value.map((p) => ({
+          name: p.protocol,
+          value: p.traffic
+        }))
       }
-    }
+    ]
   })
 }
 
@@ -649,11 +628,11 @@ onBeforeUnmount(() => {
   stopStatsAutoRefresh()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (trafficChartInstance) {
-    trafficChartInstance.destroy()
+    trafficChartInstance.dispose()
     trafficChartInstance = null
   }
   if (protocolChartInstance) {
-    protocolChartInstance.destroy()
+    protocolChartInstance.dispose()
     protocolChartInstance = null
   }
 })
@@ -661,7 +640,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .stats-page {
-  padding: 20px;
+  padding: 0;
 }
 
 .page-header {
@@ -862,7 +841,7 @@ onBeforeUnmount(() => {
 .usage-value {
   font-size: 14px;
   font-weight: 500;
-  color: #606266;
+  color: var(--color-text-regular, #606266);
   min-width: 80px;
   text-align: right;
 }

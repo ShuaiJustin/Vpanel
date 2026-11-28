@@ -149,6 +149,18 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 		tlsValue = "tls"
 	}
 
+	netType := firstNonEmpty(settings.GetString("network"), "tcp")
+	headerType := firstNonEmpty(settings.GetString("type"), "none")
+	pathValue := settings.GetString("path")
+	if netType == "grpc" {
+		if pathValue == "" {
+			pathValue = settings.GetString("serviceName")
+		}
+		if headerType == "none" {
+			headerType = firstNonEmpty(settings.GetString("mode"), "gun")
+		}
+	}
+
 	linkData := linkConfig{
 		V:             "2",
 		PS:            settings.Name,
@@ -157,10 +169,10 @@ func (p *Protocol) GenerateLink(settings *proxy.Settings) (string, error) {
 		ID:            userID,
 		Aid:           strconv.Itoa(settings.GetInt("alterId")),
 		Scy:           proxy.ResolveVMessCipher(settings.Settings),
-		Net:           firstNonEmpty(settings.GetString("network"), "tcp"),
-		Type:          firstNonEmpty(settings.GetString("type"), "none"),
+		Net:           netType,
+		Type:          headerType,
 		Host:          settings.GetString("host"),
-		Path:          settings.GetString("path"),
+		Path:          pathValue,
 		TLS:           tlsValue,
 		SNI:           proxy.ResolveSNI(settings.Settings),
 		ALPN:          settings.GetString("alpn"),

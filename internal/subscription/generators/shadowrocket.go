@@ -97,13 +97,17 @@ func (g *ShadowrocketGenerator) generateVMessLink(info *ProxyInfo) (string, erro
 		params.Set("obfs", network)
 	}
 
-	// WebSocket settings
+	// WebSocket / gRPC settings
 	if network == "ws" {
 		if path := GetSettingString(info.Settings, "path", ""); path != "" {
 			params.Set("path", path)
 		}
 		if host := GetSettingString(info.Settings, "host", ""); host != "" {
 			params.Set("obfsParam", host)
+		}
+	} else if network == "grpc" {
+		if serviceName := GetSettingString(info.Settings, "serviceName", ""); serviceName != "" {
+			params.Set("path", serviceName)
 		}
 	}
 
@@ -167,9 +171,19 @@ func (g *ShadowrocketGenerator) generateVLESSLink(info *ProxyInfo) (string, erro
 		params.Set("host", host)
 	}
 
-	// Path
+	// Path / gRPC serviceName
 	if path := GetSettingString(info.Settings, "path", ""); path != "" {
 		params.Set("path", path)
+	}
+	if network == "grpc" {
+		if serviceName := GetSettingString(info.Settings, "serviceName", ""); serviceName != "" {
+			params.Set("serviceName", serviceName)
+		}
+		if mode := GetSettingString(info.Settings, "mode", ""); mode != "" {
+			params.Set("mode", mode)
+		} else {
+			params.Set("mode", "gun")
+		}
 	}
 
 	// Flow
@@ -240,6 +254,16 @@ func (g *ShadowrocketGenerator) generateTrojanLink(info *ProxyInfo) (string, err
 		}
 		if path := GetSettingString(info.Settings, "path", ""); path != "" {
 			params.Set("path", path)
+		}
+		if network == "grpc" {
+			if serviceName := GetSettingString(info.Settings, "serviceName", ""); serviceName != "" {
+				params.Set("serviceName", serviceName)
+			}
+			if mode := GetSettingString(info.Settings, "mode", ""); mode != "" {
+				params.Set("mode", mode)
+			} else {
+				params.Set("mode", "gun")
+			}
 		}
 	}
 

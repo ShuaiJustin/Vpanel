@@ -815,6 +815,7 @@ const basicInfoItems = computed(() => {
     { label: 'ID', value: node.value.id },
     { label: '名称', value: node.value.name },
     { label: '地址', value: node.value.address },
+    { label: 'IPv6 地址（双栈）', value: node.value.ipv6_address || '未探测/未配置' },
     { label: '接入域名', value: node.value.access_domain || '沿用节点地址' },
     { label: 'Agent 端口', value: node.value.port },
     { label: '地区', value: node.value.region || '-' },

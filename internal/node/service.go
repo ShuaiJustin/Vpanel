@@ -50,6 +50,7 @@ type Node struct {
 	ID                int64        `json:"id"`
 	Name              string       `json:"name"`
 	Address           string       `json:"address"`
+	IPv6Address       string       `json:"ipv6_address,omitempty"`
 	Port              int          `json:"port"`
 	AccessDomain      string       `json:"access_domain"`
 	AccessDNSManaged  bool         `json:"access_dns_managed"`
@@ -113,8 +114,10 @@ type Node struct {
 	AlertMemoryThreshold  float64 `json:"alert_memory_threshold"`
 
 	// 备注和描述
-	Description string `json:"description"`
-	Remarks     string `json:"remarks"`
+	Description        string            `json:"description"`
+	Remarks            string            `json:"remarks"`
+	IPQualitySummary   *IPQualitySummary `json:"ip_quality_summary,omitempty"`
+	IPQualityCheckedAt *time.Time        `json:"ip_quality_checked_at,omitempty"`
 
 	// Xray 状态
 	XrayRunning bool   `json:"xray_running"`
@@ -143,6 +146,7 @@ type NodeMetrics struct {
 type CreateNodeRequest struct {
 	Name         string   `json:"name"`
 	Address      string   `json:"address"`
+	IPv6Address  string   `json:"ipv6_address"`
 	Port         int      `json:"port"`
 	AccessDomain string   `json:"access_domain"`
 	PanelURL     string   `json:"panel_url"` // Panel server URL
@@ -190,6 +194,7 @@ type CreateNodeRequest struct {
 type UpdateNodeRequest struct {
 	Name         *string   `json:"name"`
 	Address      *string   `json:"address"`
+	IPv6Address  *string   `json:"ipv6_address"`
 	Port         *int      `json:"port"`
 	AccessDomain *string   `json:"access_domain"`
 	PanelURL     *string   `json:"panel_url"` // Panel server URL
@@ -468,9 +473,20 @@ func (s *Service) Create(ctx context.Context, req *CreateNodeRequest) (*Node, er
 		trafficResetAt = &now
 	}
 
+	ipv6Address := strings.Trim(strings.TrimSpace(req.IPv6Address), "[]")
+	if ipv6Address != "" {
+		if !ValidateIPv6(ipv6Address) {
+			return nil, fmt.Errorf("%w: 无效的 IPv6 地址: %s", ErrInvalidNode, req.IPv6Address)
+		}
+		if parsed := net.ParseIP(ipv6Address); parsed != nil {
+			ipv6Address = parsed.String()
+		}
+	}
+
 	repoNode := &repository.Node{
 		Name:         req.Name,
 		Address:      address, // 使用标准化后的地址
+		IPv6Address:  ipv6Address,
 		AccessDomain: accessDomain,
 		Port:         port,
 		Token:        token,
@@ -711,6 +727,19 @@ func (s *Service) Update(ctx context.Context, id int64, req *UpdateNodeRequest) 
 
 	if req.Region != nil {
 		repoNode.Region = *req.Region
+	}
+
+	if req.IPv6Address != nil {
+		ipv6Address := strings.Trim(strings.TrimSpace(*req.IPv6Address), "[]")
+		if ipv6Address != "" {
+			if !ValidateIPv6(ipv6Address) {
+				return nil, fmt.Errorf("%w: 无效的 IPv6 地址: %s", ErrInvalidNode, *req.IPv6Address)
+			}
+			if parsed := net.ParseIP(ipv6Address); parsed != nil {
+				ipv6Address = parsed.String()
+			}
+		}
+		repoNode.IPv6Address = ipv6Address
 	}
 
 	if req.Weight != nil {
@@ -1444,6 +1473,9 @@ func (s *Service) toNode(rn *repository.Node) *Node {
 		ID:                rn.ID,
 		Name:              rn.Name,
 		Address:           rn.Address,
+		IPv6Address:        rn.IPv6Address,
+		IPQualitySummary:   ExtractIPQualitySummary(rn.IPQualityReport),
+		IPQualityCheckedAt: rn.IPQualityCheckedAt,
 		AccessDomain:      rn.AccessDomain,
 		AccessDNSManaged:  rn.AccessDNSManaged,
 		Port:              rn.Port,

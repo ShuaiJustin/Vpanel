@@ -417,6 +417,12 @@ CURRENT_CC=$($SUDO sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo
 AVAILABLE_CC=$($SUDO sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || echo "")
 DEFAULT_QDISC=$($SUDO sysctl -n net.core.default_qdisc 2>/dev/null || echo "")
 TCP_FASTOPEN=$($SUDO sysctl -n net.ipv4.tcp_fastopen 2>/dev/null || echo "")
+SLOW_START=$($SUDO sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null || echo "")
+MTU_PROBING=$($SUDO sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo "")
+RMEM_MAX=$($SUDO sysctl -n net.core.rmem_max 2>/dev/null || echo "")
+WMEM_MAX=$($SUDO sysctl -n net.core.wmem_max 2>/dev/null || echo "")
+TCP_RMEM=$($SUDO sysctl -n net.ipv4.tcp_rmem 2>/dev/null | tr '\t' ' ' || echo "")
+TCP_WMEM=$($SUDO sysctl -n net.ipv4.tcp_wmem 2>/dev/null | tr '\t' ' ' || echo "")
 
 if [ ! -f "$BACKUP_FILE" ]; then
   TMP_BACKUP=$(mktemp)
@@ -424,6 +430,12 @@ if [ ! -f "$BACKUP_FILE" ]; then
 ORIGINAL_CONGESTION_CONTROL=${CURRENT_CC}
 ORIGINAL_DEFAULT_QDISC=${DEFAULT_QDISC}
 ORIGINAL_TCP_FASTOPEN=${TCP_FASTOPEN}
+ORIGINAL_SLOW_START_AFTER_IDLE=${SLOW_START}
+ORIGINAL_TCP_MTU_PROBING=${MTU_PROBING}
+ORIGINAL_RMEM_MAX=${RMEM_MAX}
+ORIGINAL_WMEM_MAX=${WMEM_MAX}
+ORIGINAL_TCP_RMEM="${TCP_RMEM}"
+ORIGINAL_TCP_WMEM="${TCP_WMEM}"
 EOF
   $SUDO mv "$TMP_BACKUP" "$BACKUP_FILE"
   $SUDO chmod 600 "$BACKUP_FILE"
@@ -486,6 +498,12 @@ cat > "$TMP_CONF" <<EOF
 net.core.default_qdisc = ${TARGET_QDISC}
 net.ipv4.tcp_congestion_control = ${TARGET_CC}
 net.ipv4.tcp_fastopen = ${TARGET_TFO}
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_mtu_probing = 1
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 87380 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
 EOF
 
 $SUDO mv "$TMP_CONF" "$CONF_FILE"
@@ -493,11 +511,19 @@ $SUDO chmod 644 "$CONF_FILE"
 $SUDO sysctl -w net.core.default_qdisc="${TARGET_QDISC}" >/dev/null
 $SUDO sysctl -w net.ipv4.tcp_congestion_control="${TARGET_CC}" >/dev/null
 $SUDO sysctl -w net.ipv4.tcp_fastopen="${TARGET_TFO}" >/dev/null
+$SUDO sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
+$SUDO sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null 2>&1 || true
+$SUDO sysctl -w net.core.rmem_max=16777216 >/dev/null 2>&1 || true
+$SUDO sysctl -w net.core.wmem_max=16777216 >/dev/null 2>&1 || true
+$SUDO sysctl -w net.ipv4.tcp_rmem="4096 87380 16777216" >/dev/null 2>&1 || true
+$SUDO sysctl -w net.ipv4.tcp_wmem="4096 65536 16777216" >/dev/null 2>&1 || true
 
 echo "已应用节点网络优化"
 echo "default_qdisc=${TARGET_QDISC}"
 echo "tcp_congestion_control=${TARGET_CC}"
 echo "tcp_fastopen=${TARGET_TFO}"
+echo "tcp_slow_start_after_idle=0"
+echo "tcp_mtu_probing=1"
 `
 
 func rollbackNetworkOptimizationScript() string {
@@ -542,6 +568,24 @@ $SUDO rm -f "$CONF_FILE"
 $SUDO sysctl -w net.core.default_qdisc="${TARGET_QDISC}" >/dev/null
 $SUDO sysctl -w net.ipv4.tcp_congestion_control="${TARGET_CC}" >/dev/null
 $SUDO sysctl -w net.ipv4.tcp_fastopen="${TARGET_TFO}" >/dev/null
+if [ -n "${ORIGINAL_SLOW_START_AFTER_IDLE:-}" ]; then
+  $SUDO sysctl -w net.ipv4.tcp_slow_start_after_idle="${ORIGINAL_SLOW_START_AFTER_IDLE}" >/dev/null 2>&1 || true
+fi
+if [ -n "${ORIGINAL_TCP_MTU_PROBING:-}" ]; then
+  $SUDO sysctl -w net.ipv4.tcp_mtu_probing="${ORIGINAL_TCP_MTU_PROBING}" >/dev/null 2>&1 || true
+fi
+if [ -n "${ORIGINAL_RMEM_MAX:-}" ]; then
+  $SUDO sysctl -w net.core.rmem_max="${ORIGINAL_RMEM_MAX}" >/dev/null 2>&1 || true
+fi
+if [ -n "${ORIGINAL_WMEM_MAX:-}" ]; then
+  $SUDO sysctl -w net.core.wmem_max="${ORIGINAL_WMEM_MAX}" >/dev/null 2>&1 || true
+fi
+if [ -n "${ORIGINAL_TCP_RMEM:-}" ]; then
+  $SUDO sysctl -w net.ipv4.tcp_rmem="${ORIGINAL_TCP_RMEM}" >/dev/null 2>&1 || true
+fi
+if [ -n "${ORIGINAL_TCP_WMEM:-}" ]; then
+  $SUDO sysctl -w net.ipv4.tcp_wmem="${ORIGINAL_TCP_WMEM}" >/dev/null 2>&1 || true
+fi
 $SUDO rm -f "$BACKUP_FILE"
 
 echo "已回滚节点网络优化"

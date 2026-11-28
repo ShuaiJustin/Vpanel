@@ -15,8 +15,11 @@ func TestBuildStreamSockoptReturnsExpectedTCPOptions(t *testing.T) {
 	})
 
 	want := map[string]any{
-		"tcpFastOpen":   true,
-		"tcpcongestion": "bbr",
+		"tcpFastOpen":          true,
+		"tcpcongestion":        "bbr",
+		"tcpNoDelay":           true,
+		"tcpKeepAliveIdle":     60,
+		"tcpKeepAliveInterval": 30,
 	}
 
 	if !reflect.DeepEqual(got, want) {

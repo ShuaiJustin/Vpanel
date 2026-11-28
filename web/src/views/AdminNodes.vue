@@ -257,15 +257,21 @@
           <el-table-column label="节点对象" min-width="280">
             <template #default="{ row }">
               <div class="entity-cell">
-                <div class="node-address" :title="formatNodeEndpoint(row.address, row.port)">
-                  {{ formatNodeEndpoint(row.address, row.port) }}
+                <div class="node-address" :title="getPrimaryNodeEndpoint(row)">
+                  {{ getPrimaryNodeEndpoint(row) }}
                 </div>
                 <div
-                  v-if="row.resolved_ips?.length && !isLiteralNodeIP(row.address)"
+                  v-if="getNodeIPList(row).length"
                   class="node-ips"
                 >
-                  <span>IP</span>
-                  <code v-for="ip in row.resolved_ips" :key="ip">{{ ip }}</code>
+                  <div
+                    v-for="item in getNodeIPList(row)"
+                    :key="item.ip"
+                    class="node-ip-row"
+                  >
+                    <span :class="['node-ip-tag', item.label === 'IPv6' ? 'is-ipv6' : 'is-ipv4']">{{ item.label }}</span>
+                    <code :title="item.ip">{{ item.ip }}</code>
+                  </div>
                 </div>
                 <div class="entity-cell__header">
                   <span class="entity-cell__title">{{ row.name }}</span>
@@ -280,7 +286,15 @@
                   <span>地区：{{ row.region || "未设置" }}</span>
                   <span>权重：{{ row.weight }}</span>
                 </div>
-                <div v-if="row.access_domain" class="metric-subtle">
+                <div
+                  v-if="row.ip_quality_summary?.headline"
+                  class="node-quality-pill"
+                  :class="`is-${row.ip_quality_summary.risk_level || 'unknown'}`"
+                  :title="row.ip_quality_summary.headline"
+                >
+                  {{ row.ip_quality_summary.headline }}
+                </div>
+                <div v-if="row.access_domain && getPrimaryNodeHost(row) !== row.access_domain" class="metric-subtle">
                   接入域名 {{ row.access_domain }}
                 </div>
                 <div v-if="parseTags(row.tags).length" class="stack-tags">
@@ -1826,8 +1840,44 @@ const formatTime = (time) => {
 };
 
 const isLiteralNodeIP = (address) => {
-  const host = address?.replace(/^\[(.*)\]$/, "$1");
+  const host = String(address || "").trim().replace(/^\[(.*)\]$/, "$1");
   return isValidIPv4Address(host) || isValidIPv6Address(host);
+};
+
+const getPrimaryNodeHost = (row) => {
+  if (!row) return "";
+  const accessDomain = String(row.access_domain || "").trim();
+  if (accessDomain) return accessDomain;
+  return String(row.address || "").trim().replace(/^\[(.*)\]$/, "$1");
+};
+
+const getPrimaryNodeEndpoint = (row) =>
+  formatNodeEndpoint(getPrimaryNodeHost(row), row?.port);
+
+const getNodeIPList = (row) => {
+  if (!row) return [];
+  const seen = new Set();
+  const items = [];
+  const pushIP = (raw) => {
+    const ip = String(raw || "").trim().replace(/^\[(.*)\]$/, "$1");
+    if (!ip || (!isValidIPv4Address(ip) && !isValidIPv6Address(ip))) return;
+    const key = ip.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({ label: ip.includes(":") ? "IPv6" : "IPv4", ip });
+  };
+
+  pushIP(row.address);
+  if (Array.isArray(row.resolved_ips)) {
+    for (const raw of row.resolved_ips) {
+      pushIP(raw);
+    }
+  }
+  pushIP(row.ipv6_address);
+
+  // Put IPv4 before IPv6 for consistent ordering across all rows
+  items.sort((a, b) => (a.label === "IPv4" ? 0 : 1) - (b.label === "IPv4" ? 0 : 1));
+  return items;
 };
 
 const parseTags = (tags) => {
@@ -2397,16 +2447,109 @@ onUnmounted(() => {
 
 .node-ips {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
+  flex-direction: column;
+  gap: 4px;
   color: var(--el-text-color-regular);
   font-size: 12px;
 }
 
+.node-ip-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.node-ip-tag {
+  flex-shrink: 0;
+  min-width: 38px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light, #f3f4f6);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.node-ip-tag.is-ipv4 {
+  background: rgba(59, 130, 246, 0.1);
+  color: #2563eb;
+}
+
+.node-ip-tag.is-ipv6 {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+:global(html.dark) .node-ip-tag.is-ipv4 {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+:global(html.dark) .node-ip-tag.is-ipv6 {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
 .node-ips code {
   min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
   overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.node-quality-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.node-quality-pill.is-low {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.node-quality-pill.is-medium {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.node-quality-pill.is-high {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.node-quality-pill.is-unknown {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-secondary);
+}
+
+:global(html.dark) .node-quality-pill.is-low {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+:global(html.dark) .node-quality-pill.is-medium {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+:global(html.dark) .node-quality-pill.is-high {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
 }
 
 .page-actions {

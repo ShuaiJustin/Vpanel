@@ -104,6 +104,17 @@ type vmessConfig struct {
 
 // generateVMessLink generates a VMess link.
 func (g *V2rayNGenerator) generateVMessLink(info *ProxyInfo) (string, error) {
+	netType := GetSettingString(info.Settings, "network", "tcp")
+	headerType := GetSettingString(info.Settings, "type", "none")
+	pathVal := GetSettingString(info.Settings, "path", "")
+	if netType == "grpc" {
+		if pathVal == "" {
+			pathVal = GetSettingString(info.Settings, "serviceName", "")
+		}
+		if headerType == "none" {
+			headerType = GetSettingString(info.Settings, "mode", "gun")
+		}
+	}
 	config := vmessConfig{
 		V:    "2",
 		PS:   info.Name,
@@ -112,10 +123,10 @@ func (g *V2rayNGenerator) generateVMessLink(info *ProxyInfo) (string, error) {
 		ID:   GetSettingString(info.Settings, "uuid", ""),
 		Aid:  fmt.Sprintf("%d", GetSettingInt(info.Settings, "alterId", 0)),
 		Scy:  proxylib.ResolveVMessCipher(info.Settings),
-		Net:  GetSettingString(info.Settings, "network", "tcp"),
-		Type: GetSettingString(info.Settings, "type", "none"),
+		Net:  netType,
+		Type: headerType,
 		Host: GetSettingString(info.Settings, "host", ""),
-		Path: GetSettingString(info.Settings, "path", ""),
+		Path: pathVal,
 		TLS:  "",
 		SNI:  proxylib.ResolveSNI(info.Settings),
 		ALPN: GetSettingString(info.Settings, "alpn", ""),
@@ -170,6 +181,16 @@ func (g *V2rayNGenerator) generateVLESSLink(info *ProxyInfo) (string, error) {
 
 	if path := GetSettingString(info.Settings, "path", ""); path != "" {
 		params.Set("path", path)
+	}
+	if GetSettingString(info.Settings, "network", "") == "grpc" {
+		if serviceName := GetSettingString(info.Settings, "serviceName", ""); serviceName != "" {
+			params.Set("serviceName", serviceName)
+		}
+		if mode := GetSettingString(info.Settings, "mode", ""); mode != "" {
+			params.Set("mode", mode)
+		} else {
+			params.Set("mode", "gun")
+		}
 	}
 
 	if fp := GetSettingString(info.Settings, "fingerprint", ""); fp != "" {
@@ -238,6 +259,16 @@ func (g *V2rayNGenerator) generateTrojanLink(info *ProxyInfo) (string, error) {
 		}
 		if path := GetSettingString(info.Settings, "path", ""); path != "" {
 			params.Set("path", path)
+		}
+		if network == "grpc" {
+			if serviceName := GetSettingString(info.Settings, "serviceName", ""); serviceName != "" {
+				params.Set("serviceName", serviceName)
+			}
+			if mode := GetSettingString(info.Settings, "mode", ""); mode != "" {
+				params.Set("mode", mode)
+			} else {
+				params.Set("mode", "gun")
+			}
 		}
 	}
 

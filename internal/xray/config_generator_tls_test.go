@@ -381,3 +381,10 @@ func TestGenerateVLESSSettingsPreservesVisionFlow(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveInboundListenDualStack(t *testing.T) {
+	assert.Equal(t, "::", resolveInboundListen(&repository.Proxy{}, &repository.Node{Address: "198.51.100.1", IPv6Address: "2606:4700:4700::1111"}))
+	assert.Equal(t, "::", resolveInboundListen(&repository.Proxy{}, &repository.Node{Address: "2606:4700:4700::1111"}))
+	assert.Equal(t, "", resolveInboundListen(&repository.Proxy{}, &repository.Node{Address: "198.51.100.1"}))
+	assert.Equal(t, "127.0.0.1", resolveInboundListen(&repository.Proxy{Host: "127.0.0.1"}, &repository.Node{Address: "198.51.100.1", IPv6Address: "2606:4700:4700::1111"}))
+}

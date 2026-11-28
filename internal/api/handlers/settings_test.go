@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -299,5 +300,49 @@ func TestRuntimeTunnelInfoMasksTokenAndFallsBackToPanelPublicURL(t *testing.T) {
 	}
 	if info.OriginTarget != "http://127.0.0.1:13212" {
 		t.Fatalf("expected host origin target http://127.0.0.1:13212, got %q", info.OriginTarget)
+	}
+}
+
+func TestRuntimeCloudflareDNSInfoSettingsAndEnvFallback(t *testing.T) {
+	t.Setenv("CF_Token", "env-token-1234567890")
+	t.Setenv("CF_Zone_ID", "env-zone-id")
+	t.Setenv("CF_Account_ID", "env-account-id")
+	settings.ResetBootCloudflareEnvForTest()
+	t.Cleanup(settings.ResetBootCloudflareEnvForTest)
+
+	handler := NewSettingsHandler(logger.NewNopLogger(), nil)
+
+	envInfo := handler.runtimeCloudflareDNSInfo(&settings.SystemSettings{})
+	if !envInfo.Configured || envInfo.Source != "env" || envInfo.ZoneID != "env-zone-id" {
+		t.Fatalf("expected env fallback, got %+v", envInfo)
+	}
+	if !strings.Contains(envInfo.TokenMasked, "...") {
+		t.Fatalf("expected masked token, got %q", envInfo.TokenMasked)
+	}
+
+	settings.ApplyCloudflareProcessEnv("db-token-abcdefghijkl", "db-zone-id", "")
+	if got := os.Getenv("CF_Token"); got != "db-token-abcdefghijkl" {
+		t.Fatalf("expected process env CF_Token override, got %q", got)
+	}
+	if got := os.Getenv("CF_Account_ID"); got != "env-account-id" {
+		t.Fatalf("expected process env CF_Account_ID fallback to boot env, got %q", got)
+	}
+
+	settingsInfo := handler.runtimeCloudflareDNSInfo(&settings.SystemSettings{
+		CloudflareAPIToken: "db-token-abcdefghijkl",
+		CloudflareZoneID:   "db-zone-id",
+	})
+	if !settingsInfo.Configured || settingsInfo.Source != "settings" || settingsInfo.ZoneID != "db-zone-id" || settingsInfo.AccountID != "env-account-id" {
+		t.Fatalf("expected settings override with env account fallback, got %+v", settingsInfo)
+	}
+
+	// Clearing saved settings restores original boot env instead of reading back the runtime override.
+	settings.ApplyCloudflareProcessEnv("", "", "")
+	if got := os.Getenv("CF_Token"); got != "env-token-1234567890" {
+		t.Fatalf("expected process env CF_Token restored to boot value, got %q", got)
+	}
+	clearedInfo := handler.runtimeCloudflareDNSInfo(&settings.SystemSettings{})
+	if !clearedInfo.Configured || clearedInfo.Source != "env" || clearedInfo.ZoneID != "env-zone-id" {
+		t.Fatalf("expected clean fallback to boot env after clearing settings, got %+v", clearedInfo)
 	}
 }

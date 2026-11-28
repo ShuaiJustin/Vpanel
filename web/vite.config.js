@@ -1,6 +1,45 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import Components from 'unplugin-vue-components/vite'
+import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import path from 'path'
+import fs from 'fs'
+import zlib from 'zlib'
+
+function precompressAssetsPlugin() {
+  const compressibleExts = new Set(['.js', '.css', '.svg', '.json'])
+  const minSize = 1024
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(fullPath)
+        continue
+      }
+      if (!compressibleExts.has(path.extname(entry.name))) continue
+      const raw = fs.readFileSync(fullPath)
+      if (raw.length < minSize) continue
+      const br = zlib.brotliCompressSync(raw, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 },
+      })
+      if (br.length < raw.length) {
+        fs.writeFileSync(`${fullPath}.br`, br)
+      }
+      const gz = zlib.gzipSync(raw, { level: 9 })
+      if (gz.length < raw.length) {
+        fs.writeFileSync(`${fullPath}.gz`, gz)
+      }
+    }
+  }
+  return {
+    name: 'vpanel-precompress-assets',
+    apply: 'build',
+    closeBundle() {
+      walk(path.resolve(__dirname, 'dist/assets'))
+    },
+  }
+}
 
 const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8081'
 const usePolling = /^(1|true)$/i.test(process.env.VITE_USE_POLLING || '')
@@ -32,20 +71,12 @@ const manualChunks = (id) => {
     return 'element-plus-icons'
   }
 
-  if (normalizedId.includes('/node_modules/element-plus/')) {
-    return 'element-plus'
-  }
-
   if (normalizedId.includes('/node_modules/echarts/core')) {
     return 'echarts-core'
   }
 
   if (normalizedId.includes('/node_modules/echarts/renderers')) {
     return 'echarts-renderers'
-  }
-
-  if (normalizedId.includes('/node_modules/chart.js/')) {
-    return 'chartjs'
   }
 
   if (
@@ -59,7 +90,14 @@ const manualChunks = (id) => {
 }
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    Components({
+      dts: false,
+      resolvers: [ElementPlusResolver({ importStyle: 'css' })],
+    }),
+    precompressAssetsPlugin(),
+  ],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),

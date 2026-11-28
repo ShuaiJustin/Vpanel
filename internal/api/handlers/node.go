@@ -142,6 +142,7 @@ type NodeResponse struct {
 	ID                int64    `json:"id"`
 	Name              string   `json:"name"`
 	Address           string   `json:"address"`
+	IPv6Address       string   `json:"ipv6_address,omitempty"`
 	ResolvedIPs       []string `json:"resolved_ips,omitempty"`
 	Port              int      `json:"port"`
 	AccessDomain      string   `json:"access_domain,omitempty"`
@@ -255,6 +256,7 @@ type CreateNodeRequest struct {
 	AutoDNS      bool     `json:"auto_dns"`
 	Name         string   `json:"name" binding:"required"`
 	Address      string   `json:"address" binding:"required"`
+	IPv6Address  string   `json:"ipv6_address"`
 	Port         int      `json:"port"`
 	AccessDomain string   `json:"access_domain"`
 	PanelURL     string   `json:"panel_url"` // Panel server URL
@@ -314,6 +316,7 @@ type SSHConfig struct {
 type UpdateNodeRequest struct {
 	Name         *string   `json:"name"`
 	Address      *string   `json:"address"`
+	IPv6Address  *string   `json:"ipv6_address"`
 	Port         *int      `json:"port"`
 	AccessDomain *string   `json:"access_domain"`
 	PanelURL     *string   `json:"panel_url"` // Panel server URL
@@ -365,6 +368,7 @@ func toNodeResponse(n *node.Node) *NodeResponse {
 		ID:               n.ID,
 		Name:             n.Name,
 		Address:          n.Address,
+		IPv6Address:      n.IPv6Address,
 		AccessDomain:     n.AccessDomain,
 		AccessDNSManaged: n.AccessDNSManaged,
 		Port:             n.Port,
@@ -1237,6 +1241,7 @@ func (h *NodeHandler) Create(c *gin.Context) {
 	createReq := &node.CreateNodeRequest{
 		Name:         req.Name,
 		Address:      req.Address,
+		IPv6Address:  req.IPv6Address,
 		AccessDomain: req.AccessDomain,
 		Port:         req.Port,
 		PanelURL:     req.PanelURL, // 保存 Panel URL
@@ -1432,6 +1437,9 @@ func (h *NodeHandler) Create(c *gin.Context) {
 				h.logger.Info("Auto-install completed successfully",
 					logger.F("node_id", nodeID),
 					logger.F("host", host))
+				syncCtx, syncCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				h.SyncNodeAccessDomain(syncCtx, nodeID)
+				syncCancel()
 				if deployCertificateID > 0 {
 					h.triggerCertificateDeployAsync(deployCertificateID, nodeID, "node_create_after_auto_install")
 				}
@@ -1524,12 +1532,17 @@ func (h *NodeHandler) Update(c *gin.Context) {
 		tlsDomain = node.DefaultTLSDomain
 		req.TLSDomain = &tlsDomain
 	}
+	tlsDomainChanged := req.TLSDomain != nil && !strings.EqualFold(strings.TrimSpace(existingNode.TLSDomain), strings.TrimSpace(tlsDomain))
+	existingCertForMatch := existingNode.CertificateID
+	if tlsDomainChanged {
+		existingCertForMatch = nil
+	}
 	certificateID, autoMatchedCertificate := h.resolveNodeCertificateID(
 		c.Request.Context(),
 		tlsEnabled,
 		tlsDomain,
 		req.CertificateID,
-		existingNode.CertificateID,
+		existingCertForMatch,
 	)
 	previousCertificateID := nodeCertificateIDValue(existingNode.CertificateID)
 	nextCertificateID := nodeCertificateIDValue(certificateID)
@@ -1537,6 +1550,7 @@ func (h *NodeHandler) Update(c *gin.Context) {
 	updateReq := &node.UpdateNodeRequest{
 		Name:         req.Name,
 		Address:      req.Address,
+		IPv6Address:  req.IPv6Address,
 		AccessDomain: req.AccessDomain,
 		Port:         req.Port,
 		PanelURL:     req.PanelURL, // 添加 Panel URL
@@ -1624,6 +1638,14 @@ func (h *NodeHandler) Update(c *gin.Context) {
 		h.triggerCertificateDeployAsync(nextCertificateID, id, reason)
 	}
 
+	tlsConfigChanged := existingNode.TLSEnabled != n.TLSEnabled ||
+		!strings.EqualFold(strings.TrimSpace(existingNode.TLSDomain), strings.TrimSpace(n.TLSDomain)) ||
+		nextCertificateID != previousCertificateID ||
+		req.Protocols != nil
+	if tlsConfigChanged && h.recoveryTracker != nil {
+		h.recoveryTracker.QueueConfigSyncCommand(id, "node_update", "node TLS or protocol settings changed")
+	}
+
 	h.logger.Info("Node updated", logger.F("node_id", id))
 
 	emitAudit(c, h.auditService, monitor.AuditEntry{
@@ -1634,7 +1656,8 @@ func (h *NodeHandler) Update(c *gin.Context) {
 	})
 
 	var dnsWarning string
-	if n.AccessDNSManaged && n.AccessDomain == "" {
+	ipv6Changed := req.IPv6Address != nil && existingNode.IPv6Address != n.IPv6Address
+	if n.AccessDNSManaged && (n.AccessDomain == "" || ipv6Changed) {
 		domain, dnsErr := h.provisionNodeDNS(c.Request.Context(), n)
 		if dnsErr != nil {
 			dnsWarning = "节点已保存，自动 DNS 同步失败。订阅暂用新的节点地址，可在编辑页重试。"

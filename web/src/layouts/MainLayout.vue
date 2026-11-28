@@ -401,6 +401,7 @@ import {
 import { useUserStore } from '@/stores/user'
 import { useTheme } from '@/composables/useTheme'
 import { VIEWPORT_BREAKPOINTS, useViewport } from '@/composables/useViewport'
+import '@/styles/admin-ui.css'
 
 const router = useRouter()
 const route = useRoute()
@@ -789,7 +790,7 @@ onBeforeUnmount(() => {
 .header-title {
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--color-text-primary, #111827);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

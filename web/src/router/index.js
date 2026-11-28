@@ -231,16 +231,20 @@ const routes = [
         }
       },
       
-      // 代理管理
+      // 代理服务
       {
         path: 'inbounds',
         name: 'AdminInbounds',
         component: Inbounds,
         meta: { 
           requiresAuth: true,
-          title: '入站管理',
+          title: '代理服务',
           roles: ['admin']
         }
+      },
+      {
+        path: 'proxies',
+        redirect: '/admin/inbounds'
       },
       
       // 订阅管理

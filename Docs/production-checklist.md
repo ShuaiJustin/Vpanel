@@ -17,7 +17,14 @@
 - [ ] 配置 `V_ADMIN_PASS`（至少 12 字符，包含大小写字母、数字、特殊字符）
 - [ ] 配置 `V_SERVER_CORS_ORIGINS`（生产环境必须设置，防止 CSRF 攻击）
 
-### 3. 反向代理（使用 Nginx）
+### 3. 公网接入（反向代理或 Cloudflare Tunnel 二选一）
+
+**方式 A：Cloudflare Tunnel（推荐，无需暴露源站端口）**
+- [ ] `docker-compose.yml` 默认仅绑定 `127.0.0.1`，公网流量经由 `cloudflared` 转发
+- [ ] 使用 Docker Sidecar 模式时，在 `deployments/docker/.env` 设置 `CLOUDFLARED_TUNNEL_TOKEN` 并执行 `docker compose --profile tunnel up -d`
+- [ ] 在后台 **系统设置 → 配置管理 → Tunnel 隧道** 配置隧道公网地址、开启「自动联动公网地址」并点击「检测隧道连通性」确认 `CF-Ray` 正常
+
+**方式 B：Nginx 反向代理**
 - [ ] 配置 Nginx（参考 `deployments/nginx/vpanel.conf.example`）
 - [ ] **必须设置**以下请求头：
   ```nginx
@@ -30,12 +37,14 @@
 - [ ] 配置 SSL 证书（推荐使用 Let's Encrypt）
 - [ ] 启用 HSTS 头：`add_header Strict-Transport-Security "max-age=31536000"`
 
-### 4. 安全设置
-- [ ] 修改默认管理员密码
+### 4. 安全与认证设置
+- [ ] 修改默认管理员密码（至少 8 位且包含字母和数字）
 - [ ] 启用防火墙，只开放必要端口（80, 443）
 - [ ] Panel 端口（默认 8080）不要直接暴露到公网
 - [ ] 配置备份（默认启用，保留 14 天）
 - [ ] 启用操作审计日志（系统设置中开启）
+- [ ] 如需第三方登录，在 **系统设置 → 身份验证 → OAuth 集成** 配置 GitHub / Discord / OIDC / LinuxDO / 企业微信，并复制回调地址到对应平台后台
+- [ ] 如需运维告警，在 **系统设置 → 配置管理 → 邮箱与告警** 配置 SMTP 或 Telegram Bot Token + Chat ID
 
 ### 5. 数据持久化
 - [ ] 确认数据目录挂载：`/app/data`（包含数据库）
