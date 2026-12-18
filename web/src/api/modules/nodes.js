@@ -275,6 +275,33 @@ export const nodesApi = {
     }),
 
   /**
+   * 节点 IP 连接与流量监控（基于 ipmon）
+   */
+  getIPMonitorStatus: (id) =>
+    api.get(`/admin/nodes/${id}/ip-monitor/status`, { silent: true, timeout: 30000 }),
+
+  getIPMonitorLive: (id, params = {}) =>
+    api.get(`/admin/nodes/${id}/ip-monitor/live`, { params, silent: true, timeout: 30000 }),
+
+  getIPMonitorDay: (id, params = {}) =>
+    api.get(`/admin/nodes/${id}/ip-monitor/day`, { params, silent: true, timeout: 30000 }),
+
+  getIPMonitorMonth: (id, params = {}) =>
+    api.get(`/admin/nodes/${id}/ip-monitor/month`, { params, silent: true, timeout: 30000 }),
+
+  getIPMonitorIPHistory: (id, params = {}) =>
+    api.get(`/admin/nodes/${id}/ip-monitor/ip`, { params, silent: true, timeout: 30000 }),
+
+  getIPMonitorApps: (id, params = {}) =>
+    api.get(`/admin/nodes/${id}/ip-monitor/apps`, { params, silent: true, timeout: 30000 }),
+
+  installIPMonitor: (id) =>
+    api.post(`/admin/nodes/${id}/ip-monitor/install`, {}, { silent: true, timeout: 200000 }),
+
+  uninstallIPMonitor: (id) =>
+    api.post(`/admin/nodes/${id}/ip-monitor/uninstall`, {}, { silent: true, timeout: 90000 }),
+
+  /**
    * 启动节点内核
    * @param {number|string} id - 节点 ID
    * @returns {Promise<Object>} 队列结果

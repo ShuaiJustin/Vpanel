@@ -16,6 +16,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('@/api', () => ({
+  nodeHealthApi: { getLatest: vi.fn(async () => null) },
   nodeGroupsApi: { list: vi.fn() },
   nodesApi: { get: vi.fn(), getTraffic: vi.fn(), getTopUsers: vi.fn(), getTrafficDiagnostic: vi.fn() },
   usersApi: { get: vi.fn() }

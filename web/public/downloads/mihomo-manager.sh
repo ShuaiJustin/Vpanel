@@ -28,6 +28,7 @@ DASHBOARD_URL="${DASHBOARD_URL:-https://github.com/MetaCubeX/metacubexd/archive/
 SUBSCRIPTION_FILE="$CONFIG_DIR/subscription.url"
 SCRIPT_UPDATE_URL_FILE="$CONFIG_DIR/script-update.url"
 SCRIPT_UPDATE_URL="${SCRIPT_UPDATE_URL:-}"
+DEFAULT_SCRIPT_UPDATE_URL="https://raw.githubusercontent.com/ShuaiJustin/Vpanel/main/web/public/downloads/mihomo-manager.sh"
 BACKUP_DIR="$CONFIG_DIR/backups"
 DASHBOARD_DIR="$CONFIG_DIR/ui"
 DASHBOARD_SECRET_FILE="$CONFIG_DIR/dashboard.secret"
@@ -36,7 +37,10 @@ DASHBOARD_PORT="${DASHBOARD_PORT:-9090}"
 SYSTEM_PROXY_FILE="${SYSTEM_PROXY_FILE:-/etc/profile.d/mihomo.sh}"
 AUTO_UPDATE_SERVICE="${SERVICE_NAME}-subscription-update"
 AUTO_UPDATE_TIMER="${AUTO_UPDATE_SERVICE}.timer"
-AUTO_UPDATE_SCRIPT="$INSTALL_DIR/${SERVICE_NAME}-manager.sh"
+MANAGER_STATE_DIR="${MANAGER_STATE_DIR:-/var/lib/${SERVICE_NAME}-manager}"
+AUTO_UPDATE_SCRIPT="$MANAGER_STATE_DIR/mihomo-manager.sh"
+SCRIPT_AUTO_UPDATE_URL_FILE="$MANAGER_STATE_DIR/update.url"
+SCRIPT_AUTO_UPDATE_SERVICE="${SERVICE_NAME}-manager-update"
 
 CURL_CONNECT_TIMEOUT="${CURL_CONNECT_TIMEOUT:-8}"
 CURL_METADATA_MAX_TIME="${CURL_METADATA_MAX_TIME:-20}"
@@ -52,7 +56,7 @@ CONFIG_TEST_TIMEOUT="${CONFIG_TEST_TIMEOUT:-30}"
 VERIFY_CONNECT_TIMEOUT="${VERIFY_CONNECT_TIMEOUT:-8}"
 VERIFY_MAX_TIME="${VERIFY_MAX_TIME:-20}"
 VERIFY_URLS="${VERIFY_URLS:-https://www.google.com/generate_204 https://www.gstatic.com/generate_204 https://cp.cloudflare.com/generate_204}"
-SCRIPT_VERSION="${SCRIPT_VERSION:-2026.11.27}"
+SCRIPT_VERSION="${SCRIPT_VERSION:-2026.12.17}"
 
 print_info() { echo -e "${BLUE}[INFO]${NC} $*"; }
 print_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
@@ -899,6 +903,7 @@ show_status() {
     else
         print_info "订阅自动更新: 未启用"
     fi
+    show_update_status "$SCRIPT_AUTO_UPDATE_SERVICE" "管理脚本自动更新"
     print_info "版本: $("$INSTALL_DIR/$BINARY_NAME" -v 2>&1 | head -1)"
     print_info "配置文件: $CONFIG_DIR/config.yaml"
     if [ -s "$DASHBOARD_SECRET_FILE" ]; then
@@ -925,27 +930,31 @@ get_subscription_url() {
         input_url="$SUBSCRIPTION_URL"
     fi
     if [ -z "$input_url" ] && [ -s "$SUBSCRIPTION_FILE" ]; then
-        input_url=$(sed -n '1p' "$SUBSCRIPTION_FILE")
+        IFS= read -r input_url < "$SUBSCRIPTION_FILE" || true
+        input_url=${input_url%$'\r'}
         print_info "使用已保存订阅链接"
     fi
     if [ -z "$input_url" ]; then
-        read -r -p "请输入订阅链接: " input_url
+        IFS= read -rs -p "请输入订阅链接: " input_url || true
+        if [ -t 0 ]; then echo; fi
     fi
-    [ -n "$input_url" ] || {
-        print_error "订阅链接不能为空"
-        exit 1
-    }
+    validate_subscription_url "$input_url" || return 1
     SUBSCRIPTION_URL="$input_url"
 }
 
-save_subscription_url() {
-    local old_umask
-    old_umask=$(umask)
-    umask 077
-    printf '%s\n' "$SUBSCRIPTION_URL" > "$SUBSCRIPTION_FILE"
-    umask "$old_umask"
-    chmod 600 "$SUBSCRIPTION_FILE" 2>/dev/null || true
+validate_subscription_url() {
+    if ! [[ "$1" =~ ^https?://[^/?#[:space:]]+[^[:space:]]*$ ]]; then
+        print_error "请输入有效的 HTTP 或 HTTPS 订阅链接"
+        return 1
+    fi
 }
+
+write_private_value() (
+    local target="$1" tmp_file
+    tmp_file=$(mktemp "${target}.XXXXXX") || return 1
+    trap 'rm -f -- "$tmp_file"' EXIT
+    printf '%s\n' "$2" > "$tmp_file" && mv -fT -- "$tmp_file" "$target"
+)
 
 is_tcp_port_open() {
     local host="$1"
@@ -1328,7 +1337,8 @@ configured_proxy_urls() {
 }
 
 curl_subscription() {
-    curl -fL --retry "$SUBSCRIPTION_RETRY" --retry-delay 1 \
+    curl -fsSL --globoff --proto '=http,https' --proto-redir '=http,https' \
+        --retry "$SUBSCRIPTION_RETRY" --retry-delay 1 \
         --connect-timeout "$SUBSCRIPTION_CONNECT_TIMEOUT" \
         --max-time "$SUBSCRIPTION_MAX_TIME" \
         -A "$SUBSCRIPTION_USER_AGENT" "$@"
@@ -1336,7 +1346,8 @@ curl_subscription() {
 
 curl_subscription_without_proxy() {
     env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
-        -u all_proxy -u ALL_PROXY curl -fL --retry "$SUBSCRIPTION_RETRY" --retry-delay 1 \
+        -u all_proxy -u ALL_PROXY curl -fsSL --globoff --proto '=http,https' --proto-redir '=http,https' \
+        --retry "$SUBSCRIPTION_RETRY" --retry-delay 1 \
         --connect-timeout "$SUBSCRIPTION_CONNECT_TIMEOUT" \
         --max-time "$SUBSCRIPTION_MAX_TIME" \
         -A "$SUBSCRIPTION_USER_AGENT" "$@"
@@ -1348,12 +1359,12 @@ curl_download_subscription() {
     local proxy_url proxy_port seen_proxies=" "
 
     print_info "尝试下载订阅: 默认网络/环境代理"
-    if curl_subscription -o "$output" "$url"; then
+    if curl_subscription -o "$output" --url "$url"; then
         return 0
     fi
 
     print_warning "默认网络失败，尝试直连..."
-    if curl_subscription_without_proxy -o "$output" "$url"; then
+    if curl_subscription_without_proxy -o "$output" --url "$url"; then
         return 0
     fi
 
@@ -1365,48 +1376,61 @@ curl_download_subscription() {
         proxy_port=${proxy_url##*:}
         is_tcp_port_open 127.0.0.1 "$proxy_port" || continue
         print_info "尝试通过本机代理 $proxy_url 下载订阅..."
-        if curl_subscription_without_proxy -x "$proxy_url" -o "$output" "$url"; then
+        if curl_subscription_without_proxy -x "$proxy_url" -o "$output" --url "$url"; then
             return 0
         fi
     done
     return 1
 }
 
-restart_service_with_rollback() {
-    local backup_file="$1"
-    if ! systemctl is-active --quiet "$SERVICE_NAME"; then
-        print_info "服务当前未运行，配置已更新但未重启"
+activate_subscription_config() {
+    local backup_file="$1" rollback_file="$2" service_active=0
+    if systemctl is-active --quiet "$SERVICE_NAME"; then
+        service_active=1
+    fi
+
+    if [ "$service_active" -eq 1 ] && ! systemctl restart "$SERVICE_NAME"; then
+        print_error "服务重启失败，正在恢复更新前配置"
+    elif ! write_private_value "$SUBSCRIPTION_FILE" "$SUBSCRIPTION_URL"; then
+        print_error "订阅链接保存失败，正在恢复更新前配置"
+    else
+        if [ "$service_active" -eq 1 ]; then
+            print_success "服务已重启"
+        else
+            print_info "服务当前未运行，配置已更新但未重启"
+        fi
         return 0
     fi
 
-    if systemctl restart "$SERVICE_NAME"; then
-        print_success "服务已重启"
-        return 0
-    fi
-
-    print_error "服务重启失败"
-    if [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
-        print_warning "正在恢复更新前配置..."
-        cp -p "$backup_file" "$CONFIG_DIR/config.yaml"
-        systemctl restart "$SERVICE_NAME" || true
+    if [ -n "$backup_file" ]; then
+        if ! cp -p -- "$backup_file" "$rollback_file" || ! mv -fT -- "$rollback_file" "$CONFIG_DIR/config.yaml"; then
+            print_error "配置恢复失败，原配置备份位于 $backup_file"
+        elif [ "$service_active" -eq 1 ] && ! systemctl restart "$SERVICE_NAME"; then
+            print_error "恢复配置后仍无法重启服务"
+        fi
+    else
+        rm -f -- "$CONFIG_DIR/config.yaml"
     fi
     return 1
 }
 
-update_subscription() {
+update_subscription() (
     check_root
     check_installed
-    require_commands curl mktemp date grep sed
+    require_commands curl mktemp date grep sed flock
     check_systemd
 
-    local temp_config backup_file="" timestamp
+    local temp_config backup_file="" timestamp lock_fd
     mkdir -p "$CONFIG_DIR"
+    # Hold the lock until the new config and its subscription link are in place.
+    exec {lock_fd}< "$CONFIG_DIR"
+    flock "$lock_fd"
     get_subscription_url "${1:-}"
     temp_config=$(mktemp "$CONFIG_DIR/config.yaml.download.XXXXXX")
+    trap 'rm -f -- "$temp_config"' EXIT
 
     print_info "下载订阅配置..."
     if ! curl_download_subscription "$SUBSCRIPTION_URL" "$temp_config"; then
-        rm -f "$temp_config"
         print_error "订阅配置下载失败，当前配置未变更"
         print_info "请确认订阅服务可访问，且订阅链接未失效。"
         exit 1
@@ -1414,144 +1438,223 @@ update_subscription() {
 
     ensure_dashboard_config "$temp_config"
     ensure_dashboard_ui
-    validate_config_file "$temp_config" || {
-        rm -f "$temp_config"
-        exit 1
-    }
+    validate_config_file "$temp_config" || return 1
 
     mkdir -p "$BACKUP_DIR"
     timestamp=$(date +%Y%m%d-%H%M%S)
     if [ -f "$CONFIG_DIR/config.yaml" ]; then
-        backup_file="$BACKUP_DIR/config.yaml.$timestamp.backup"
+        backup_file=$(mktemp "$BACKUP_DIR/config.yaml.$timestamp.XXXXXX.backup")
         cp -p "$CONFIG_DIR/config.yaml" "$backup_file"
         print_info "已备份当前配置: $backup_file"
     fi
 
     chmod 0644 "$temp_config"
-    mv -f "$temp_config" "$CONFIG_DIR/config.yaml"
+    mv -fT -- "$temp_config" "$CONFIG_DIR/config.yaml"
+    activate_subscription_config "$backup_file" "$temp_config" || return 1
     show_config_summary "$CONFIG_DIR/config.yaml"
-    if ! restart_service_with_rollback "$backup_file"; then
-        print_error "订阅更新未生效，已尽力恢复原配置"
-        return 1
-    fi
-    save_subscription_url
     print_success "订阅配置更新成功"
-}
+)
 
-enable_subscription_auto_update() {
+enable_subscription_auto_update() (
     check_root
     check_installed
     check_systemd
-    require_commands install
 
-    local interval_hours="${1:-24}"
-    local service_file="$SYSTEMD_UNIT_DIR/${AUTO_UPDATE_SERVICE}.service"
-    local -a environment_names=(
-        INSTALL_DIR CONFIG_DIR SERVICE_NAME BINARY_NAME
-        DASHBOARD_URL DASHBOARD_BIND DASHBOARD_PORT
-        GITHUB_PROXY_MODE GITHUB_PROXY_LIST
-        CURL_CONNECT_TIMEOUT CURL_METADATA_MAX_TIME CURL_MAX_TIME CURL_RETRY
-        CURL_LOW_SPEED_LIMIT CURL_LOW_SPEED_TIME
-        SUBSCRIPTION_USER_AGENT SUBSCRIPTION_CONNECT_TIMEOUT
-        SUBSCRIPTION_MAX_TIME SUBSCRIPTION_RETRY CONFIG_TEST_TIMEOUT
-    )
-    local -a environment_values=(
-        "$INSTALL_DIR" "$CONFIG_DIR" "$SERVICE_NAME" "$BINARY_NAME"
-        "$DASHBOARD_URL" "$DASHBOARD_BIND" "$DASHBOARD_PORT"
-        "$GITHUB_PROXY_MODE" "$GITHUB_PROXY_LIST"
-        "$CURL_CONNECT_TIMEOUT" "$CURL_METADATA_MAX_TIME" "$CURL_MAX_TIME" "$CURL_RETRY"
-        "$CURL_LOW_SPEED_LIMIT" "$CURL_LOW_SPEED_TIME"
-        "$SUBSCRIPTION_USER_AGENT" "$SUBSCRIPTION_CONNECT_TIMEOUT"
-        "$SUBSCRIPTION_MAX_TIME" "$SUBSCRIPTION_RETRY" "$CONFIG_TEST_TIMEOUT"
-    )
-    local i
+    local interval_hours="${1:-24}" input_url="${2:-}" saved_url
     if ! [[ "$interval_hours" =~ ^[1-9][0-9]*$ ]]; then
         print_error "更新间隔必须是正整数小时"
-        exit 1
+        return 1
     fi
-    if [ ! -s "$SUBSCRIPTION_FILE" ]; then
-        print_error "尚未保存订阅链接，请先运行: $0 update \"订阅链接\""
-        exit 1
+    if [ -n "$input_url" ]; then
+        validate_subscription_url "$input_url" || return 1
+    elif [ -s "$SUBSCRIPTION_FILE" ]; then
+        IFS= read -r saved_url < "$SUBSCRIPTION_FILE" || true
+        validate_subscription_url "${saved_url%$'\r'}" || return 1
+    else
+        print_error "请输入订阅链接，或先运行 $0 update 保存链接"
+        return 1
     fi
-    case "$INSTALL_DIR$CONFIG_DIR$SERVICE_NAME$BINARY_NAME" in
-        *[[:space:]%]*)
-            print_error "自动更新暂不支持包含空格或 % 的安装路径或服务名"
-            exit 1
-            ;;
-    esac
-    for i in "${!environment_names[@]}"; do
-        case "${environment_values[$i]}" in
-            *$'\n'*|*$'\r'*)
-                print_error "systemd 环境变量 ${environment_names[$i]} 不能包含换行符"
-                exit 1
+
+    ensure_managed_script
+    local legacy_service="$AUTO_UPDATE_SERVICE.service" legacy_state
+    if grep -Fxq -- "ExecStart=$INSTALL_DIR/${SERVICE_NAME}-manager.sh update" "$SYSTEMD_UNIT_DIR/$legacy_service" 2>/dev/null; then
+        # Drain the old worker before switching URLs. It predates the subscription lock.
+        if systemctl is-active --quiet "$AUTO_UPDATE_TIMER"; then
+            systemctl stop "$AUTO_UPDATE_TIMER"
+            trap 'systemctl start "$AUTO_UPDATE_TIMER" || true' EXIT
+        fi
+        legacy_state=$(systemctl show --property=ActiveState "$legacy_service")
+        case "$legacy_state" in
+            ActiveState=activating|ActiveState=active)
+                print_info "正在等待旧版订阅更新结束"
+                systemctl start "$legacy_service" || true
+                ;;
+            ActiveState=deactivating)
+                systemctl stop "$legacy_service"
                 ;;
         esac
-    done
-
-    if ! install -m 0755 "$0" "${AUTO_UPDATE_SCRIPT}.tmp"; then
-        print_error "无法写入 $AUTO_UPDATE_SCRIPT（若提示 Operation not permitted，请检查目录是否被 chattr +i 或宝塔/1Panel/主机安全加固锁定）"
-        exit 1
     fi
-    mv -f "${AUTO_UPDATE_SCRIPT}.tmp" "$AUTO_UPDATE_SCRIPT"
+    if [ -n "$input_url" ]; then
+        update_subscription "$input_url"
+    fi
+    write_update_units "$AUTO_UPDATE_SERVICE" "$interval_hours" update "Update Mihomo subscription" \
+        INSTALL_DIR CONFIG_DIR SERVICE_NAME BINARY_NAME \
+        DASHBOARD_URL DASHBOARD_BIND DASHBOARD_PORT GITHUB_PROXY_MODE GITHUB_PROXY_LIST \
+        CURL_CONNECT_TIMEOUT CURL_METADATA_MAX_TIME CURL_MAX_TIME CURL_RETRY \
+        CURL_LOW_SPEED_LIMIT CURL_LOW_SPEED_TIME SUBSCRIPTION_USER_AGENT SUBSCRIPTION_CONNECT_TIMEOUT \
+        SUBSCRIPTION_MAX_TIME SUBSCRIPTION_RETRY CONFIG_TEST_TIMEOUT
+    trap - EXIT
+    print_success "订阅自动更新已启用，每 ${interval_hours} 小时执行一次"
+    systemctl list-timers "$AUTO_UPDATE_TIMER" --no-pager || true
+)
 
-    if ! cat > "$service_file" <<EOF
+install_file_copy() (
+    local source="$1" target="$2" mode="$3" tmp_file
+    tmp_file=$(mktemp "${target}.XXXXXX") || return 1
+    trap 'rm -f -- "$tmp_file"' EXIT
+    install -m "$mode" -- "$source" "$tmp_file" && mv -fT -- "$tmp_file" "$target"
+)
+
+ensure_managed_script() {
+    require_commands install mktemp stat realpath
+    if ! [[ "$SERVICE_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ && "$MANAGER_STATE_DIR" =~ ^/[a-zA-Z0-9_./@+-]+$ ]] ||
+       [ "$(realpath -m -- "$MANAGER_STATE_DIR")" != "$MANAGER_STATE_DIR" ]; then
+        print_error "自动更新需要有效的 systemd 服务名和绝对脚本目录路径"
+        return 1
+    fi
+    local dir="$MANAGER_STATE_DIR" parent metadata owner mode
+    parent=${dir%/*}
+    parent=${parent:-/}
+    if [ ! -d "$parent" ]; then
+        print_error "定时任务脚本的父目录不存在: $parent"
+        return 1
+    fi
+    while [ "$dir" != / ]; do
+        if [ -e "$dir" ]; then
+            metadata=$(stat -c '%u %a' -- "$dir") || return 1
+            read -r owner mode <<< "$metadata"
+            # Root-owned sticky parents such as /tmp cannot have a root-owned child replaced.
+            if [ "$owner" != 0 ] ||
+               { (( 8#$mode & 022 )) && { [[ "$dir" = "$MANAGER_STATE_DIR" || "$dir" = "$parent" ]] || (( !(8#$mode & 01000) )); }; }; then
+                print_error "定时任务目录及其父目录必须由 root 管理: $dir"
+                return 1
+            fi
+        fi
+        dir=${dir%/*}
+        dir=${dir:-/}
+    done
+    if [[ -L "$AUTO_UPDATE_SCRIPT" ]] ||
+       { [[ -e "$AUTO_UPDATE_SCRIPT" ]] && ! [[ -f "$AUTO_UPDATE_SCRIPT" && "$(stat -c '%u:%a' -- "$AUTO_UPDATE_SCRIPT")" = 0:700 ]]; }; then
+        print_error "定时任务脚本必须是 root 独占的普通文件: $AUTO_UPDATE_SCRIPT"
+        return 1
+    fi
+    if ! install -d -m 0700 -- "$MANAGER_STATE_DIR" ||
+       { [ ! -f "$AUTO_UPDATE_SCRIPT" ] && ! install_file_copy "$0" "$AUTO_UPDATE_SCRIPT" 0700; }; then
+        print_error "无法在 $MANAGER_STATE_DIR 保存定时任务脚本，请检查目录权限"
+        return 1
+    fi
+}
+
+write_update_units() (
+    local unit="$1" hours="$2" action="$3" description="$4"
+    shift 4
+    local stage name
+    stage=$(mktemp -d "$SYSTEMD_UNIT_DIR/.mihomo-update.XXXXXX") || {
+        print_error "无法写入 systemd 单元目录 $SYSTEMD_UNIT_DIR，请检查目录权限"
+        return 1
+    }
+    trap 'rm -rf -- "$stage"' EXIT
+
+    cat > "$stage/$unit.service" <<EOF
 [Unit]
-Description=Update Mihomo subscription
+Description=$description
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=oneshot
+ExecStart=/bin/bash $AUTO_UPDATE_SCRIPT $action
 EOF
-    then
-        print_error "无法写入 $service_file（若提示 Operation not permitted，请检查 /etc/systemd/system 是否被系统加固或 chattr +i 锁定）"
-        exit 1
-    fi
-    for i in "${!environment_names[@]}"; do
-        append_systemd_environment "$service_file" "${environment_names[$i]}" "${environment_values[$i]}"
+    for name in MANAGER_STATE_DIR SYSTEMD_UNIT_DIR "$@"; do
+        append_systemd_environment "$stage/$unit.service" "$name" "${!name}" || return 1
     done
-    cat >> "$service_file" <<EOF
-ExecStart=$AUTO_UPDATE_SCRIPT update
-EOF
 
-    cat > "$SYSTEMD_UNIT_DIR/$AUTO_UPDATE_TIMER" <<EOF
+    cat > "$stage/$unit.timer" <<EOF
 [Unit]
-Description=Update Mihomo subscription every ${interval_hours} hours
+Description=$description every $hours hours
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=${interval_hours}h
-Persistent=true
-Unit=${AUTO_UPDATE_SERVICE}.service
+OnActiveSec=5min
+OnUnitActiveSec=${hours}h
+Unit=$unit.service
 
 [Install]
 WantedBy=timers.target
 EOF
-
+    chmod 0644 "$stage/$unit.service" "$stage/$unit.timer"
+    mv -fT -- "$stage/$unit.service" "$SYSTEMD_UNIT_DIR/$unit.service"
+    mv -fT -- "$stage/$unit.timer" "$SYSTEMD_UNIT_DIR/$unit.timer"
     systemctl daemon-reload
-    systemctl enable --now "$AUTO_UPDATE_TIMER"
-    print_success "订阅自动更新已启用，每 ${interval_hours} 小时执行一次"
-    systemctl list-timers "$AUTO_UPDATE_TIMER" --no-pager || true
+    systemctl enable "$unit.timer"
+    systemctl restart "$unit.timer"
+)
+
+disable_update_units() {
+    local unit="$1"
+    if [ -f "$SYSTEMD_UNIT_DIR/$unit.timer" ]; then
+        systemctl disable --now "$unit.timer"
+    fi
+    if [ -f "$SYSTEMD_UNIT_DIR/$unit.service" ]; then
+        systemctl stop "$unit.service"
+    fi
+    rm -f -- "$SYSTEMD_UNIT_DIR/$unit.service" "$SYSTEMD_UNIT_DIR/$unit.timer"
+    systemctl daemon-reload
+}
+
+enable_script_auto_update() {
+    check_root
+    check_systemd
+    local update_url="${1:-$DEFAULT_SCRIPT_UPDATE_URL}"
+    validate_script_auto_update_url "$update_url" || return 1
+    ensure_managed_script
+    write_private_value "$SCRIPT_AUTO_UPDATE_URL_FILE" "$update_url"
+    write_update_units "$SCRIPT_AUTO_UPDATE_SERVICE" 24 scheduled-self-update "Update Mihomo manager script" \
+        SERVICE_NAME CURL_CONNECT_TIMEOUT CURL_METADATA_MAX_TIME CURL_RETRY
+    print_success "管理脚本自动更新已启用，每 24 小时检查一次"
+    printf '使用自动更新的管理脚本：sudo bash %s\n' "$AUTO_UPDATE_SCRIPT"
+}
+
+validate_script_auto_update_url() {
+    if ! [[ "$1" =~ ^https://[^/?#[:space:]]+[^[:space:]]*$ ]]; then
+        print_error "管理脚本自动更新需要有效的 HTTPS 下载地址"
+        return 1
+    fi
+}
+
+disable_script_auto_update() {
+    check_root
+    check_systemd
+    disable_update_units "$SCRIPT_AUTO_UPDATE_SERVICE"
+    rm -f -- "$SCRIPT_AUTO_UPDATE_URL_FILE"
+    print_success "管理脚本自动更新已禁用"
+}
+
+show_update_status() {
+    local unit="$1" label="$2"
+    check_systemd
+    if systemctl is-enabled --quiet "$unit.timer" 2>/dev/null; then
+        print_success "$label 已启用"
+        systemctl list-timers "$unit.timer" --no-pager || true
+    else
+        print_info "$label 未启用"
+    fi
 }
 
 disable_subscription_auto_update() {
     check_root
     check_systemd
-    systemctl disable --now "$AUTO_UPDATE_TIMER" 2>/dev/null || true
-    rm -f "$SYSTEMD_UNIT_DIR/${AUTO_UPDATE_SERVICE}.service" \
-        "$SYSTEMD_UNIT_DIR/$AUTO_UPDATE_TIMER" "$AUTO_UPDATE_SCRIPT"
-    systemctl daemon-reload
+    disable_update_units "$AUTO_UPDATE_SERVICE"
     print_success "订阅自动更新已禁用"
-}
-
-show_subscription_auto_update_status() {
-    check_systemd
-    if systemctl is-enabled --quiet "$AUTO_UPDATE_TIMER" 2>/dev/null; then
-        print_success "订阅自动更新已启用"
-        systemctl list-timers "$AUTO_UPDATE_TIMER" --no-pager || true
-    else
-        print_info "订阅自动更新未启用"
-    fi
 }
 
 test_config() {
@@ -1753,12 +1856,13 @@ uninstall_mihomo() {
     print_warning "即将卸载 Mihomo"
     read -r -p "确认继续？(y/n): " reply
     [[ "$reply" =~ ^[Yy]$ ]] || exit 0
+    disable_update_units "$AUTO_UPDATE_SERVICE"
+    disable_update_units "$SCRIPT_AUTO_UPDATE_SERVICE"
+    rm -f -- "$AUTO_UPDATE_SCRIPT" "${AUTO_UPDATE_SCRIPT}.bak" "$SCRIPT_AUTO_UPDATE_URL_FILE"
+    rmdir -- "$MANAGER_STATE_DIR" 2>/dev/null || true
     systemctl stop "$SERVICE_NAME" 2>/dev/null || true
     systemctl disable "$SERVICE_NAME" 2>/dev/null || true
-    systemctl disable --now "$AUTO_UPDATE_TIMER" 2>/dev/null || true
-    rm -f "$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service" \
-        "$SYSTEMD_UNIT_DIR/${AUTO_UPDATE_SERVICE}.service" \
-        "$SYSTEMD_UNIT_DIR/$AUTO_UPDATE_TIMER" "$AUTO_UPDATE_SCRIPT"
+    rm -f "$SYSTEMD_UNIT_DIR/${SERVICE_NAME}.service"
     systemctl daemon-reload
     rm -f "$INSTALL_DIR/$BINARY_NAME" "$INSTALL_DIR/clash-meta"
     read -r -p "是否删除配置文件？(y/n): " reply
@@ -1790,16 +1894,7 @@ derive_script_update_url() {
         head -n 1 "$SCRIPT_UPDATE_URL_FILE" | tr -d '\r\n'
         return 0
     fi
-    if [ -s "$SUBSCRIPTION_FILE" ]; then
-        local sub_url origin
-        sub_url="$(head -n 1 "$SUBSCRIPTION_FILE" | tr -d '\r\n')"
-        if [[ "$sub_url" =~ ^(https?://[^/]+) ]]; then
-            origin="${BASH_REMATCH[1]}"
-            echo "${origin}/downloads/mihomo-manager.sh"
-            return 0
-        fi
-    fi
-    echo "https://raw.githubusercontent.com/ShuaiJustin/Vpanel/main/web/public/downloads/mihomo-manager.sh"
+    echo "$DEFAULT_SCRIPT_UPDATE_URL"
 }
 
 extract_script_version() {
@@ -1807,36 +1902,51 @@ extract_script_version() {
     sed -n 's/^SCRIPT_VERSION="\${SCRIPT_VERSION:-\([^}]*\)}"$/\1/p' "$file_path" | head -n 1
 }
 
-self_update_script() {
-    local explicit_url="${1:-}"
-    require_commands curl bash mktemp
+self_update_script() (
+    local explicit_url="${1:-}" scheduled="${2:-0}"
+    require_commands curl bash mktemp install
 
-    local target_script update_url tmp_file remote_version target_dir
+    local target_script update_url tmp_file remote_version installed_version lock_fd script_mode=0755
+    local -a curl_protocol_options=(--proto '=http,https' --proto-redir '=http,https')
     target_script="$(resolve_self_script_path)"
+    if [ "$scheduled" -eq 1 ]; then
+        check_root
+        target_script="$AUTO_UPDATE_SCRIPT"
+    fi
     if [ ! -f "$target_script" ]; then
         print_error "无法定位当前脚本文件（$target_script），请先将脚本保存为本地文件后再执行更新"
         exit 1
     fi
+    if [ -r "$MANAGER_STATE_DIR" ]; then
+        require_commands flock
+        exec {lock_fd}< "$MANAGER_STATE_DIR"
+        flock "$lock_fd"
+    fi
 
-    update_url="$(derive_script_update_url "$explicit_url")"
-    if [[ ! "$update_url" =~ ^https?:// ]]; then
-        print_error "无效的脚本更新地址: $update_url"
-        exit 1
+    if [ "$scheduled" -eq 1 ]; then
+        update_url=$(head -n 1 "$SCRIPT_AUTO_UPDATE_URL_FILE")
+        validate_script_auto_update_url "$update_url" || return 1
+        curl_protocol_options=(--proto '=https' --proto-redir '=https')
+    else
+        update_url="$(derive_script_update_url "$explicit_url")"
+        if ! [[ "$update_url" =~ ^https?://[^/?#[:space:]]+[^[:space:]]*$ ]]; then
+            print_error "请输入有效的 HTTP 或 HTTPS 脚本下载地址"
+            return 1
+        fi
     fi
 
     print_info "当前脚本版本: $SCRIPT_VERSION"
-    print_info "正在检查并下载最新脚本: $update_url"
+    print_info "正在检查管理脚本更新"
 
     tmp_file="$(mktemp /tmp/mihomo-manager-update.XXXXXX)"
-    trap 'rm -f "${tmp_file:-}"' RETURN
+    trap 'rm -f -- "$tmp_file"' EXIT
 
-    if ! curl -fsSL \
+    if ! curl -q -fsSL --globoff "${curl_protocol_options[@]}" \
         --connect-timeout "$CURL_CONNECT_TIMEOUT" \
         --max-time "$CURL_METADATA_MAX_TIME" \
         --retry "$CURL_RETRY" \
-        "$update_url" -o "$tmp_file"; then
-        print_error "下载最新脚本失败: $update_url"
-        print_info "可通过参数指定面板脚本地址，例如: $0 self-update \"https://你的面板域名/downloads/mihomo-manager.sh\""
+        --url "$update_url" -o "$tmp_file"; then
+        print_error "下载管理脚本失败，请检查脚本地址和网络连接"
         exit 1
     fi
 
@@ -1856,39 +1966,48 @@ self_update_script() {
     fi
 
     remote_version="$(extract_script_version "$tmp_file")"
-    if cmp -s "$target_script" "$tmp_file"; then
+    if [ "$scheduled" -eq 1 ]; then
+        if ! [[ "$remote_version" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
+            print_error "下载的管理脚本缺少有效的版本号"
+            return 1
+        fi
+        if [ "$(tail -n 1 "$tmp_file")" != 'main "$@"' ] ||
+           ! grep -q '^[[:space:]]*scheduled-self-update)' "$tmp_file"; then
+            print_error "下载的管理脚本不完整或缺少自动更新入口"
+            return 1
+        fi
+        installed_version=$(extract_script_version "$target_script")
+        if ! [[ "$remote_version" > "$installed_version" ]]; then
+            print_info "当前管理脚本版本为 $installed_version，远端版本为 $remote_version"
+            return 0
+        fi
+    elif cmp -s "$target_script" "$tmp_file"; then
         print_success "当前脚本已是最新版本（${remote_version:-$SCRIPT_VERSION}）"
         return 0
     fi
 
-    target_dir="$(dirname "$target_script")"
-    if [ ! -w "$target_dir" ] || [ ! -w "$target_script" ]; then
-        print_error "无权写入 $target_script，请使用 sudo 运行或检查目录权限/是否被 chattr +i 锁定"
-        exit 1
+    if [[ "$target_script" -ef "$AUTO_UPDATE_SCRIPT" ]]; then
+        script_mode=0700
+    fi
+    if ! install_file_copy "$target_script" "${target_script}.bak" "$script_mode" ||
+       ! install_file_copy "$tmp_file" "$target_script" "$script_mode"; then
+        print_error "无法更新 $target_script，请检查文件及目录权限"
+        return 1
     fi
 
-    cp -f "$target_script" "${target_script}.bak" 2>/dev/null || true
-    chmod 0755 "$tmp_file"
-    if ! mv -f "$tmp_file" "$target_script"; then
-        print_error "替换脚本失败（$target_script），请检查文件权限或系统加固设置"
-        exit 1
-    fi
-    tmp_file=""
-
-    if [ -f "$AUTO_UPDATE_SCRIPT" ] && [ "$AUTO_UPDATE_SCRIPT" != "$target_script" ]; then
-        if ! install -m 0755 "$target_script" "${AUTO_UPDATE_SCRIPT}.tmp" 2>/dev/null || \
-           ! mv -f "${AUTO_UPDATE_SCRIPT}.tmp" "$AUTO_UPDATE_SCRIPT" 2>/dev/null; then
-            rm -f "${AUTO_UPDATE_SCRIPT}.tmp" 2>/dev/null || true
+    if [ "$scheduled" -eq 0 ] && [ "$script_mode" = 0755 ] && [ -f "$AUTO_UPDATE_SCRIPT" ]; then
+        installed_version=$(extract_script_version "$AUTO_UPDATE_SCRIPT")
+        if [[ "$remote_version" > "$installed_version" ]] && ! install_file_copy "$target_script" "$AUTO_UPDATE_SCRIPT" 0700; then
             print_warning "已更新 $target_script，但同步更新 $AUTO_UPDATE_SCRIPT 失败（可能被系统加固锁定）"
         fi
     fi
 
-    if [ -d "$CONFIG_DIR" ] && [ -w "$CONFIG_DIR" ]; then
-        printf '%s\n' "$update_url" > "$SCRIPT_UPDATE_URL_FILE" 2>/dev/null || true
+    if [ "$scheduled" -eq 0 ] && [ -d "$CONFIG_DIR" ] && [ -w "$CONFIG_DIR" ]; then
+        write_private_value "$SCRIPT_UPDATE_URL_FILE" "$update_url" 2>/dev/null || true
     fi
 
     print_success "脚本更新成功: $SCRIPT_VERSION -> ${remote_version:-latest}（已备份旧版至 ${target_script}.bak）"
-}
+)
 
 show_menu() {
     clear 2>/dev/null || true
@@ -1935,6 +2054,8 @@ show_menu() {
     echo " 19) 卸载 Mihomo"
     echo " 20) 显示帮助"
     echo " 21) 更新管理脚本"
+    echo " 22) 启用管理脚本自动更新"
+    echo " 23) 禁用管理脚本自动更新"
     echo "  0) 退出"
     echo ""
     echo "=========================================="
@@ -1971,7 +2092,7 @@ interactive_menu() {
 
     while true; do
         show_menu
-        read -r -p "请选择操作 [0-21]: " choice
+        read -r -p "请选择操作 [0-23]: " choice
         echo ""
 
         case "$choice" in
@@ -1979,7 +2100,8 @@ interactive_menu() {
                 run_menu_action install_mihomo
                 ;;
             2)
-                read -r -p "请输入订阅链接（留空使用已保存链接）: " input_url
+                IFS= read -rs -p "请输入订阅链接（留空使用已保存链接）: " input_url
+                echo
                 run_menu_action update_subscription "$input_url"
                 ;;
             3)
@@ -2026,7 +2148,9 @@ interactive_menu() {
                 ;;
             17)
                 read -r -p "更新间隔（小时，默认 24）: " interval_hours
-                run_menu_action enable_subscription_auto_update "${interval_hours:-24}"
+                IFS= read -rs -p "新订阅链接（留空使用已保存链接）: " input_url
+                echo
+                run_menu_action enable_subscription_auto_update "${interval_hours:-24}" "$input_url"
                 ;;
             18)
                 run_menu_action disable_subscription_auto_update
@@ -2042,6 +2166,14 @@ interactive_menu() {
                 default_update_url="$(derive_script_update_url "")"
                 read -r -p "脚本下载地址（回车默认: $default_update_url）: " input_update_url
                 run_menu_action self_update_script "${input_update_url:-}"
+                ;;
+            22)
+                IFS= read -rs -p "可信的 HTTPS 脚本下载地址（留空使用 Vpanel GitHub 仓库）: " input_url
+                echo
+                run_menu_action enable_script_auto_update "$input_url"
+                ;;
+            23)
+                run_menu_action disable_script_auto_update
                 ;;
             0)
                 print_info "退出脚本"
@@ -2066,7 +2198,10 @@ show_usage() {
   $0 menu
   $0 install
   $0 update [订阅链接]
-  $0 auto-update enable [小时]|disable|status
+  $0 auto-update enable [小时] [订阅链接]
+  $0 auto-update disable|status
+  $0 script-auto-update enable [可信的 HTTPS 脚本下载地址]
+  $0 script-auto-update disable|status
   $0 start|stop|restart|status|logs
   $0 enable|disable
   $0 test
@@ -2083,6 +2218,7 @@ show_usage() {
   sudo bash $0 install
   sudo bash $0 update "https://example.com/sub?format=clashmeta"
   sudo bash $0 auto-update enable 24
+  sudo bash $0 script-auto-update enable
   sudo bash $0 self-update
   sudo bash $0 verify
   sudo systemctl status $SERVICE_NAME
@@ -2126,10 +2262,18 @@ main() {
         update) update_subscription "${2:-}" ;;
         auto-update)
             case "${2:-status}" in
-                enable) enable_subscription_auto_update "${3:-24}" ;;
+                enable) enable_subscription_auto_update "${3:-24}" "${4:-}" ;;
                 disable) disable_subscription_auto_update ;;
-                status) show_subscription_auto_update_status ;;
-                *) print_error "用法: $0 auto-update enable [小时]|disable|status"; exit 1 ;;
+                status) show_update_status "$AUTO_UPDATE_SERVICE" "订阅自动更新" ;;
+                *) print_error "用法: $0 auto-update enable [小时] [订阅链接] 或 auto-update disable|status"; exit 1 ;;
+            esac
+            ;;
+        script-auto-update)
+            case "${2:-status}" in
+                enable) enable_script_auto_update "${3:-}" ;;
+                disable) disable_script_auto_update ;;
+                status) show_update_status "$SCRIPT_AUTO_UPDATE_SERVICE" "管理脚本自动更新" ;;
+                *) print_error "用法: $0 script-auto-update enable [HTTPS 地址] 或 script-auto-update disable|status"; exit 1 ;;
             esac
             ;;
         test) test_config ;;
@@ -2145,6 +2289,7 @@ main() {
             esac
             ;;
         self-update|update-script|upgrade-script) self_update_script "${2:-}" ;;
+        scheduled-self-update) self_update_script "" 1 ;;
         help|--help|-h|"") show_usage ;;
         *)
             print_error "未知命令: $1"

@@ -167,6 +167,12 @@
             流量监控
           </el-menu-item>
           <el-menu-item
+            v-if="canAccess('system:read')"
+            index="/admin/node-ip-monitor"
+          >
+            节点监控
+          </el-menu-item>
+          <el-menu-item
             v-if="canAccess('stats:read')"
             index="/admin/stats"
           >

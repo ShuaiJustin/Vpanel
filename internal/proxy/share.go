@@ -223,3 +223,22 @@ func ResolveServerPort(defaultPort int, settings map[string]any) int {
 
 	return defaultPort
 }
+
+// DualStackIPv6 returns a public second endpoint only for a direct node port.
+// Explicit relay addresses and port translations must not be bypassed.
+func DualStackIPv6(n *repository.Node, p *repository.Proxy, host string) string {
+	if n == nil || p == nil || host == "" || ResolveServerPort(p.Port, p.Settings) != p.Port {
+		return ""
+	}
+	if override := ResolveExternalServerAddress(p.Settings); override != "" && !strings.EqualFold(override, NormalizeShareHost(n.Address)) {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.Unmap().Is6() {
+		return ""
+	}
+	ip, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(n.IPv6Address), "[]"))
+	if err != nil || !ip.Unmap().Is6() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
+		return ""
+	}
+	return ip.String()
+}

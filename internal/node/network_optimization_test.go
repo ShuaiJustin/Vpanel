@@ -82,3 +82,10 @@ func TestAdjustAppliedNetworkOptimizationSettingsSkipsUnsupportedXrayBBR(t *test
 		t.Fatal("normalization must not restore unsupported bbr")
 	}
 }
+
+func TestInspectQueueUsesActualRoot(t *testing.T) {
+	script := inspectNetworkOptimizationScript()
+	if !strings.Contains(script, "VPANEL_ACTIVE_QDISC=") || !strings.Contains(script, "${ACTIVE_QDISC:-$DEFAULT_QDISC}") || strings.Contains(script, "%!") {
+		t.Fatal("active queue detection or template formatting broken")
+	}
+}

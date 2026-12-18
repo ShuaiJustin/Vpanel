@@ -53,10 +53,14 @@ func generateNodeConfig(t *testing.T) *XrayConfig {
 func TestGenerateForNode_BlocksNodeLocalDestinations(t *testing.T) {
 	config := generateNodeConfig(t)
 
-	require.Equal(t, "IPIfNonMatch", config.Routing.DomainStrategy,
+	require.Equal(t, "IPOnDemand", config.Routing.DomainStrategy,
 		"without it a hostname resolving to 127.0.0.1 skips the IP rule")
 	rules := config.Routing.Rules
-	require.GreaterOrEqual(t, len(rules), 2)
+	require.GreaterOrEqual(t, len(rules), 4+len(appTrafficOutboundSpecs))
+	for i, spec := range appTrafficOutboundSpecs {
+		require.Equal(t, spec.Domains, rules[4+i].Domain)
+		require.Equal(t, spec.Tag, rules[4+i].OutboundTag)
+	}
 	require.Equal(t, []string{"api"}, rules[0].InboundTag, "the agent's own API traffic must be routed first")
 	require.Equal(t, "blocked", rules[1].OutboundTag)
 	require.Empty(t, rules[1].InboundTag, "the block applies to every user inbound")

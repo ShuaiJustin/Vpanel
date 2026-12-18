@@ -75,8 +75,9 @@ func TestGenerateOutbounds_UsesDirectAsDefaultOutbound(t *testing.T) {
 
 	outbounds := generator.generateOutbounds()
 
-	require.Len(t, outbounds, 2)
+	require.Len(t, outbounds, 2+len(appTrafficOutboundSpecs))
 	assert.Equal(t, "direct", outbounds[0].Tag)
 	assert.Equal(t, "freedom", outbounds[0].Protocol)
 	assert.Equal(t, "blocked", outbounds[1].Tag)
+	assert.Equal(t, "direct-youtube", outbounds[2].Tag)
 }

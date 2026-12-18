@@ -79,6 +79,7 @@ type NetworkOptimizationInspectResult struct {
 	KernelVersion               string   `json:"kernel_version"`
 	CurrentCongestionControl    string   `json:"current_congestion_control"`
 	AvailableCongestionControls []string `json:"available_congestion_controls"`
+	ActiveQdisc                 string   `json:"active_qdisc"`
 	DefaultQdisc                string   `json:"default_qdisc"`
 	TCPFastOpen                 string   `json:"tcp_fastopen"`
 	BBRAvailable                bool     `json:"bbr_available"`
@@ -219,6 +220,8 @@ func (s *RemoteDeployService) inspectNetworkOptimizationState(ctx context.Contex
 			if value != "" {
 				state.AvailableCongestionControls = strings.Fields(value)
 			}
+		case "VPANEL_ACTIVE_QDISC":
+			state.ActiveQdisc = value
 		case "VPANEL_DEFAULT_QDISC":
 			state.DefaultQdisc = value
 		case "VPANEL_TCP_FASTOPEN":
@@ -355,8 +358,16 @@ BBR_AVAILABLE=false
 if echo " ${AVAILABLE_CC} " | grep -q " bbr "; then
   BBR_AVAILABLE=true
 fi
+ACTIVE_QDISC=""
+if command -v ip >/dev/null && command -v tc >/dev/null; then
+  DEV=$(ip route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
+  if [ -n "$DEV" ]; then
+    ACTIVE_QDISC=$(tc qdisc show dev "$DEV" | awk '/ root / {print $2;exit}')
+  fi
+fi
+echo "VPANEL_ACTIVE_QDISC=$ACTIVE_QDISC"
 FQ_ENABLED=false
-if [ "$DEFAULT_QDISC" = "fq" ]; then
+if [ "${ACTIVE_QDISC:-$DEFAULT_QDISC}" = "fq" ]; then
   FQ_ENABLED=true
 fi
 

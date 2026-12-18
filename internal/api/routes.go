@@ -488,6 +488,9 @@ func (r *Router) Setup() {
 		WithAuditService(auditSvc)
 	nodeIPQualityHandler := handlers.NewNodeIPQualityHandler(r.repos.Node, nodeDeployService, r.logger).
 		WithAuditService(auditSvc)
+	nodeIPMonitorHandler := handlers.NewNodeIPMonitorHandler(r.repos.Node, nodeDeployService, geoService, r.logger).
+		WithUserRepository(r.repos.User).
+		WithAuditService(auditSvc)
 	agentDownloadHandler := handlers.NewAgentDownloadHandler(r.logger)
 	if r.nodeHealthChecker != nil {
 		r.nodeHealthChecker.SetOnStatusChange(func(nodeID int64, oldStatus, newStatus string) {
@@ -1025,6 +1028,14 @@ func (r *Router) Setup() {
 				adminNodes.POST("/:id/network-optimization/rollback", authMiddleware.RequirePermission("system:write"), nodeNetworkOptimizationHandler.Rollback)
 				adminNodes.GET("/:id/ip-quality", authMiddleware.RequirePermission("system:read"), nodeIPQualityHandler.Get)
 				adminNodes.POST("/:id/ip-quality/run", authMiddleware.RequirePermission("system:write"), nodeIPQualityHandler.Run)
+				adminNodes.GET("/:id/ip-monitor/status", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetStatus)
+				adminNodes.GET("/:id/ip-monitor/live", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetLive)
+				adminNodes.GET("/:id/ip-monitor/day", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetDay)
+				adminNodes.GET("/:id/ip-monitor/month", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetMonth)
+				adminNodes.GET("/:id/ip-monitor/ip", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetIPHistory)
+				adminNodes.GET("/:id/ip-monitor/apps", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetApps)
+				adminNodes.POST("/:id/ip-monitor/install", authMiddleware.RequirePermission("system:write"), nodeIPMonitorHandler.Install)
+				adminNodes.POST("/:id/ip-monitor/uninstall", authMiddleware.RequirePermission("system:write"), nodeIPMonitorHandler.Uninstall)
 				adminNodes.PUT("/:id", authMiddleware.RequirePermission("system:write"), nodeHandler.Update)
 				adminNodes.DELETE("/:id", authMiddleware.RequirePermission("system:write"), nodeHandler.Delete)
 				adminNodes.PUT("/:id/status", authMiddleware.RequirePermission("system:write"), nodeHandler.UpdateStatus)

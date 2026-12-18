@@ -118,8 +118,12 @@ services:
     networks:
       - v-panel-network
     dns:
-      - 8.8.8.8
       - 1.1.1.1
+      - 1.0.0.1
+      - 8.8.8.8
+    dns_opt:
+      - timeout:2
+      - attempts:2
     logging:
       driver: "json-file"
       options:

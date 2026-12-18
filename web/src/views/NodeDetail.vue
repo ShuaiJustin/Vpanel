@@ -80,6 +80,15 @@
       </div>
     </div>
 
+    <el-alert
+      v-if="latestHealth"
+      :title="'面板线路探测 · ' + formatTime(latestHealth.checked_at)"
+      :type="latestHealth.status === 'failed' ? 'error' : latestHealth.message?.includes('线路质量异常') ? 'warning' : 'info'"
+      :description="latestHealth.message?.replace('All checks passed', '主服务检查通过')"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 16px; overflow-wrap: anywhere"
+    />
     <div
       v-loading="loading"
       class="detail-layout"
@@ -666,6 +675,8 @@ import {
 import { useNodeTokenDialog } from '@/composables/useNodeTokenDialog'
 import { useViewport } from '@/composables/useViewport'
 
+import { nodeHealthApi } from '@/api'
+const latestHealth = ref(null)
 const route = useRoute()
 const router = useRouter()
 const nodeStore = useNodeStore()
@@ -822,7 +833,7 @@ const basicInfoItems = computed(() => {
     { label: '权重', value: node.value.weight },
     { label: '最大用户数', value: node.value.max_users || '无限制' },
     { label: '当前用户数', value: node.value.current_users },
-    { label: '延迟', value: node.value.latency > 0 ? `${node.value.latency}ms` : node.value.latency < 0 ? '探测失败' : '未测得', valueClass: getLatencyClass(node.value.latency) },
+    { label: '面板 TCP 延迟', value: node.value.latency > 0 ? `${node.value.latency}ms` : node.value.latency < 0 ? '探测失败' : '未测得', valueClass: getLatencyClass(node.value.latency) },
     {
       label: '同步状态',
       value: getSyncStatusText(node.value.sync_status),
@@ -1034,6 +1045,11 @@ const refreshData = async () => {
   }
 
   if (!isCurrent() || !node.value) return
+  nodeHealthApi.getLatest(routeId).then(data => {
+    if (isCurrent()) latestHealth.value = data
+  }).catch(() => {
+    if (isCurrent()) latestHealth.value = null
+  })
   await Promise.all([refreshTraffic(), fetchNodeGroups(node.value.id, isCurrent), fetchTrafficDiagnostic()])
 }
 
@@ -1076,6 +1092,7 @@ const deleteNode = async () => {
 watch(
   () => route.params.id,
   async (nodeId) => {
+    latestHealth.value = null
     refreshRequest++
     trafficRequest++
     diagnosticRequest++

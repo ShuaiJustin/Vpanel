@@ -1027,6 +1027,7 @@ const optimizationStateItems = computed(() => {
   return [
     { label: '内核', value: networkOptimizationState.value.kernel_version || '-' },
     { label: '当前拥塞', value: networkOptimizationState.value.current_congestion_control || '-' },
+    { label: '出口网卡队列', value: networkOptimizationState.value.active_qdisc || '未测得' },
     { label: '默认队列', value: networkOptimizationState.value.default_qdisc || '-' },
     { label: 'TCP Fast Open', value: networkOptimizationState.value.tcp_fastopen || '-' },
     { label: 'BBR 可用', value: networkOptimizationState.value.bbr_available ? '是' : '否' },
@@ -1090,7 +1091,8 @@ const optimizationOptionStatus = computed(() => {
   const state = networkOptimizationState.value
   const currentCC = state?.current_congestion_control || '-'
   const bbrOn = /^bbr/i.test(String(currentCC))
-  const fqOn = Boolean(state?.fq_enabled) || state?.default_qdisc === 'fq'
+  const queue = state?.active_qdisc || state?.default_qdisc
+  const fqOn = queue ? queue === 'fq' : Boolean(state?.fq_enabled)
   const tfoStatus = getTCPFastOpenStatus(state?.tcp_fastopen)
   const desiredCongestion = String(networkOptimizationForm.xray_tcp_congestion || '').trim().toLowerCase()
 
@@ -1101,7 +1103,7 @@ const optimizationOptionStatus = computed(() => {
       currentCC,
       isBbrUnavailable.value ? '内核不可用，已禁用' : ''
     ),
-    fq: buildOptionStatus(networkOptimizationForm.enable_fq, fqOn, state?.default_qdisc || '-'),
+    fq: buildOptionStatus(networkOptimizationForm.enable_fq, fqOn, queue || '-'),
     tfo: buildOptionStatus(networkOptimizationForm.enable_tcp_fastopen, tfoStatus.enabled, tfoStatus.label),
     sockopt: state
       ? {

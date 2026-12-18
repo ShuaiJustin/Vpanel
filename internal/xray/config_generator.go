@@ -188,6 +188,7 @@ type RoutingConfig struct {
 type RoutingRule struct {
 	Type        string   `json:"type"`
 	InboundTag  []string `json:"inboundTag,omitempty"`
+	Domain      []string `json:"domain,omitempty"`
 	IP          []string `json:"ip,omitempty"`
 	Port        string   `json:"port,omitempty"`
 	OutboundTag string   `json:"outboundTag"`
@@ -1463,12 +1464,147 @@ func (g *ConfigGenerator) generateOutbounds() []OutboundConfig {
 	return g.generateOutboundsForNode(nil)
 }
 
+type appTrafficOutboundSpec struct {
+	Tag     string
+	Domains []string
+}
+
+var appTrafficOutboundSpecs = []appTrafficOutboundSpec{
+	{
+		Tag: "direct-youtube",
+		Domains: []string{
+			"domain:youtube.com", "domain:youtu.be", "domain:googlevideo.com",
+			"domain:ytimg.com", "domain:ggpht.com",
+		},
+	},
+	{
+		Tag: "direct-tiktok",
+		Domains: []string{
+			"domain:tiktok.com", "domain:tiktokv.com", "domain:tiktokcdn.com",
+			"domain:byteoversea.com", "domain:ibytedtos.com", "domain:muscdn.com",
+		},
+	},
+	{
+		Tag: "direct-netflix",
+		Domains: []string{
+			"domain:netflix.com", "domain:nflxvideo.net", "domain:nflximg.net",
+			"domain:nflxso.net", "domain:nflxext.com",
+		},
+	},
+	{
+		Tag: "direct-disney",
+		Domains: []string{
+			"domain:disneyplus.com", "domain:disney-plus.net", "domain:bamgrid.com", "domain:dssott.com",
+			"domain:twitch.tv", "domain:ttvnw.net", "domain:jtvnw.net",
+			"domain:spotify.com", "domain:scdn.co", "domain:spotifycdn.com",
+			"domain:bilibili.com", "domain:bilivideo.com", "domain:hdslb.com",
+		},
+	},
+	{
+		Tag: "direct-gdrive",
+		Domains: []string{
+			"domain:drive.google.com", "domain:docs.google.com",
+			"domain:drive.usercontent.google.com", "domain:googleusercontent.com",
+		},
+	},
+	{
+		Tag: "direct-onedrive",
+		Domains: []string{
+			"domain:onedrive.live.com", "domain:onedrive.com", "domain:1drv.ms", "domain:1drv.com",
+			"domain:sharepoint.com", "domain:sharepointonline.com", "domain:storage.live.com",
+		},
+	},
+	{
+		Tag: "direct-netdisk",
+		Domains: []string{
+			"domain:mega.nz", "domain:mega.co.nz", "domain:mega.io",
+			"domain:dropbox.com", "domain:dropboxusercontent.com", "domain:dropboxstatic.com", "domain:dropboxapi.com",
+			"domain:box.com", "domain:boxcdn.net", "domain:mediafire.com",
+			"domain:terabox.com", "domain:teraboxcdn.com", "domain:pikpak.me", "domain:mypikpak.com",
+			"domain:115.com", "domain:115cdn.com", "domain:aliyundrive.com", "domain:alipan.com",
+			"domain:baidupcs.com", "domain:pan.baidu.com", "domain:quark.cn",
+			"domain:pcloud.com", "domain:pixeldrain.com", "domain:gofile.io",
+			"domain:rapidgator.net", "domain:katfile.com",
+		},
+	},
+	{
+		Tag: "direct-icloud",
+		Domains: []string{
+			"domain:icloud.com", "domain:icloud-content.com", "domain:mzstatic.com",
+			"domain:cdn-apple.com", "domain:apps.apple.com", "domain:swcdn.apple.com",
+		},
+	},
+	{
+		Tag: "direct-steam",
+		Domains: []string{
+			"domain:steampowered.com", "domain:steamstatic.com", "domain:steamcontent.com",
+			"domain:epicgames.com", "domain:epicgames.dev",
+			"domain:blizzard.com", "domain:battle.net",
+			"domain:xboxlive.com", "domain:playstation.net", "domain:nintendo.net",
+		},
+	},
+	{
+		Tag: "direct-github",
+		Domains: []string{
+			"domain:github.com", "domain:githubusercontent.com", "domain:githubassets.com",
+			"domain:docker.io", "domain:docker.com", "domain:ghcr.io", "domain:gcr.io", "domain:quay.io",
+			"domain:npmjs.org", "domain:pypi.org", "domain:pythonhosted.org",
+			"domain:huggingface.co", "domain:hf.co",
+		},
+	},
+	{
+		Tag: "direct-telegram",
+		Domains: []string{
+			"domain:telegram.org", "domain:t.me", "domain:telesco.pe",
+			"domain:tdesktop.com", "domain:telegra.ph",
+		},
+	},
+	{
+		Tag: "direct-x",
+		Domains: []string{
+			"domain:x.com", "domain:twitter.com", "domain:twimg.com",
+			"domain:instagram.com", "domain:cdninstagram.com",
+			"domain:facebook.com", "domain:fbcdn.net",
+			"domain:reddit.com", "domain:redditmedia.com", "domain:redd.it",
+		},
+	},
+	{
+		Tag: "direct-discord",
+		Domains: []string{
+			"domain:discord.com", "domain:discordapp.com", "domain:discordapp.net", "domain:discord.gg",
+			"domain:whatsapp.com", "domain:whatsapp.net",
+		},
+	},
+	{
+		Tag: "direct-ai",
+		Domains: []string{
+			"domain:openai.com", "domain:chatgpt.com", "domain:oaistatic.com", "domain:oaiusercontent.com",
+			"domain:anthropic.com", "domain:claude.ai", "domain:claudeusercontent.com",
+			"domain:gemini.google.com", "domain:generativelanguage.googleapis.com", "domain:aistudio.google.com",
+			"domain:cursor.sh", "domain:cursor.com", "domain:githubcopilot.com",
+		},
+	},
+	{
+		Tag: "direct-speedtest",
+		Domains: []string{
+			"domain:speedtest.net", "domain:ooklaserver.net", "domain:fast.com", "domain:speed.cloudflare.com",
+		},
+	},
+	{
+		Tag: "direct-google",
+		Domains: []string{
+			"domain:play.google.com", "domain:gvt1.com", "domain:gvt2.com", "domain:dl.google.com",
+			"domain:google.com", "domain:googleapis.com", "domain:gstatic.com",
+		},
+	},
+}
+
 func (g *ConfigGenerator) generateOutboundsForNode(nodeData *repository.Node) []OutboundConfig {
 	domainStrategy := "UseIPv4"
 	if nodeData != nil && (strings.TrimSpace(nodeData.IPv6Address) != "" || isIPv6Host(nodeData.Address)) {
 		domainStrategy = "UseIP"
 	}
-	return []OutboundConfig{
+	outbounds := []OutboundConfig{
 		{
 			Tag:      "direct",
 			Protocol: "freedom",
@@ -1482,43 +1618,61 @@ func (g *ConfigGenerator) generateOutboundsForNode(nodeData *repository.Node) []
 			Settings: map[string]any{},
 		},
 	}
+	for _, spec := range appTrafficOutboundSpecs {
+		outbounds = append(outbounds, OutboundConfig{
+			Tag:      spec.Tag,
+			Protocol: "freedom",
+			Settings: map[string]any{
+				"domainStrategy": domainStrategy,
+			},
+		})
+	}
+	return outbounds
 }
 
 // generateRouting generates routing configuration.
 func (g *ConfigGenerator) generateRouting(apiPort int) *RoutingConfig {
-	return &RoutingConfig{
-		// Resolve names that match no rule and match again by IP, so a hostname
-		// pointing at 127.0.0.1 is caught by the rule below as well.
-		DomainStrategy: "IPIfNonMatch",
-		Rules: []RoutingRule{
-			{
-				Type:        "field",
-				InboundTag:  []string{"api"},
-				OutboundTag: "api",
-			},
-			// Must come right after the api rule. Without it a customer could ask
-			// their own inbound for 127.0.0.1:<api port>: the default outbound
-			// dials it from the node, which is how the agent itself reaches the API.
-			{
-				Type:        "field",
-				IP:          nodeLocalNetworks,
-				OutboundTag: "blocked",
-			},
-			// Second layer for the API alone. The rule above acts on a DNS answer,
-			// and the outbound resolves the name again when it dials; a name that
-			// answers 127.0.0.1 only the second time would get through. No DNS
-			// answer changes the destination port.
-			{
-				Type:        "field",
-				Port:        strconv.Itoa(apiPort),
-				OutboundTag: "blocked",
-			},
-			{
-				Type:        "field",
-				Protocol:    []string{"bittorrent"},
-				OutboundTag: "blocked",
-			},
+	rules := []RoutingRule{
+		{
+			Type:        "field",
+			InboundTag:  []string{"api"},
+			OutboundTag: "api",
 		},
+		// Must come right after the api rule. Without it a customer could ask
+		// their own inbound for 127.0.0.1:<api port>: the default outbound
+		// dials it from the node, which is how the agent itself reaches the API.
+		{
+			Type:        "field",
+			IP:          nodeLocalNetworks,
+			OutboundTag: "blocked",
+		},
+		// Second layer for the API alone. The rule above acts on a DNS answer,
+		// and the outbound resolves the name again when it dials; a name that
+		// answers 127.0.0.1 only the second time would get through. No DNS
+		// answer changes the destination port.
+		{
+			Type:        "field",
+			Port:        strconv.Itoa(apiPort),
+			OutboundTag: "blocked",
+		},
+		{
+			Type:        "field",
+			Protocol:    []string{"bittorrent"},
+			OutboundTag: "blocked",
+		},
+	}
+	for _, spec := range appTrafficOutboundSpecs {
+		rules = append(rules, RoutingRule{
+			Type:        "field",
+			Domain:      spec.Domains,
+			OutboundTag: spec.Tag,
+		})
+	}
+	return &RoutingConfig{
+		// Resolve at the local-network guard before a later app domain
+		// rule can select a direct outbound.
+		DomainStrategy: "IPOnDemand",
+		Rules:          rules,
 	}
 }
 

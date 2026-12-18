@@ -366,7 +366,7 @@
                   :status="getLoadStatus(row)"
                 />
                 <div class="stack-item">
-                  <span class="stack-label">节点延迟</span>
+                  <span class="stack-label" title="面板到代理端口的 TCP 连接中位数，不含 DNS 解析时间">面板 TCP 延迟</span>
                   <span
                     :class="['stack-value', getLatencyValueClass(row.latency)]"
                     >{{ row.latency > 0 ? row.latency + 'ms' : row.latency < 0 ? '探测失败' : '未测得' }}</span

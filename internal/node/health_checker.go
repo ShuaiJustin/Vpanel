@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -62,6 +63,8 @@ type HealthCheckResult struct {
 	Latency   int // milliseconds
 	Message   string
 	CheckedAt time.Time
+	degraded  bool
+	syncGrace bool
 }
 
 type certificateHealth struct {
@@ -83,6 +86,7 @@ type HealthChecker struct {
 	notificationSvc *notification.Service
 
 	// State tracking for consecutive failures/successes
+	qualityWarnings      map[int64]int
 	consecutiveFailures  map[int64]int
 	consecutiveSuccesses map[int64]int
 	stateMu              sync.RWMutex
@@ -146,6 +150,7 @@ func NewHealthChecker(
 		healthCheckRepo:      healthCheckRepo,
 		logger:               log,
 		httpClient:           &http.Client{Timeout: config.Timeout},
+		qualityWarnings:      make(map[int64]int),
 		consecutiveFailures:  make(map[int64]int),
 		consecutiveSuccesses: make(map[int64]int),
 		pendingSince:         make(map[int64]time.Time),
@@ -362,7 +367,12 @@ func (hc *HealthChecker) performCheck(node *repository.Node) *HealthCheckResult 
 	// Check certificate expiration if node has a certificate
 	certHealth := hc.checkCertificateExpiration(node)
 	heartbeatHealthy := shouldTrustRecentHeartbeat(node, hc.config.Load().Interval, time.Now())
-	proxyHealth := hc.checkReachableProxyEndpoint(node)
+	// A missing agent and stale heartbeat already rule out recovery.
+	// Keep the bounded dual-stack quality probes below, without serial port retries.
+	var proxyHealth sampledProxyEndpointHealth
+	if result.TCPOk || heartbeatHealthy || node.Status != repository.NodeStatusUnhealthy {
+		proxyHealth = hc.checkReachableProxyEndpoint(node)
+	}
 	pendingGrace := hc.pendingSyncWithinGrace(node, time.Now())
 
 	if nodeTrafficLimitExceeded(node) {
@@ -377,6 +387,7 @@ func (hc *HealthChecker) performCheck(node *repository.Node) *HealthCheckResult 
 	} else if result.TCPOk && result.APIOk && result.XrayOk && pendingGrace && shouldDeferProxyEndpointFailureForConfigSync(node, proxyHealth) {
 		// Determine overall status
 		result.Status = repository.HealthCheckStatusSuccess
+		result.syncGrace = true
 		result.Message = sampledProxyEndpointConfigPendingMessage(proxyHealth)
 	} else if result.TCPOk && result.APIOk && result.XrayOk && sampledProxyEndpointsHealthyForPrimary(proxyHealth) {
 		result.Status = repository.HealthCheckStatusSuccess
@@ -443,30 +454,66 @@ func (hc *HealthChecker) applyNetworkQuality(node *repository.Node, result *Heal
 		return
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(proxylib.ResolveServerPort(target.Port, target.Settings)))
+	network := "tcp"
+	v6 := proxylib.DualStackIPv6(node, target, host)
+	var v6probe chan int
+	if v6 != "" {
+		network = "tcp4"
+		v6probe = make(chan int, 1)
+		go func() {
+			start := time.Now()
+			conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp6", net.JoinHostPort(v6, strconv.Itoa(target.Port)))
+			if err != nil {
+				v6probe <- -1
+				return
+			}
+			conn.Close()
+			v6probe <- max(1, int(time.Since(start).Milliseconds()))
+		}()
+	}
 	const samples = 5
-	durations := make(chan int, samples)
+	type sample struct {
+		ms, dns   int
+		dnsFailed bool
+	}
+	durations := make(chan sample, samples)
 	for i := 0; i < samples; i++ {
 		go func() {
 			start := time.Now()
 			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			conn, err := (&net.Dialer{}).DialContext(probeCtx, "tcp", address)
+			var d sample
+			probeCtx = httptrace.WithClientTrace(probeCtx, &httptrace.ClientTrace{
+				DNSDone: func(info httptrace.DNSDoneInfo) {
+					d.dns = int(time.Since(start).Milliseconds())
+					d.dnsFailed = info.Err != nil
+				},
+			})
+			conn, err := (&net.Dialer{}).DialContext(probeCtx, network, address)
 			if err != nil {
-				durations <- -1
+				d.ms = -1
+				durations <- d
 				return
 			}
 			conn.Close()
-			ms := int(time.Since(start).Milliseconds())
+			ms := int(time.Since(start).Milliseconds()) - d.dns
 			if ms < 1 {
 				ms = 1
 			}
-			durations <- ms
+			d.ms = ms
+			durations <- d
 		}()
 	}
 	values := make([]int, 0, samples)
-	failed, slow := 0, 0
+	failed, slow, dnsErrors, dnsMax := 0, 0, 0, 0
 	for i := 0; i < samples; i++ {
-		ms := <-durations
+		d := <-durations
+		dnsMax = max(dnsMax, d.dns)
+		if d.dnsFailed {
+			dnsErrors++
+			continue
+		}
+		ms := d.ms
 		if ms < 0 {
 			failed++
 			continue
@@ -481,7 +528,15 @@ func (hc *HealthChecker) applyNetworkQuality(node *repository.Node, result *Heal
 		sort.Ints(values)
 		result.Latency = values[len(values)/2]
 	}
-	result.Message += fmt.Sprintf("; 线路探测 %s：TCP失败率 %d%%，慢连接率 %d%%，样本 %d，延迟 %dms（面板视角，非ICMP丢包率）", address, failed*100/samples, slow*100/samples, samples, result.Latency)
+	if net.ParseIP(host) == nil {
+		result.Message += fmt.Sprintf("; DNS最大耗时 %dms，解析失败 %d/%d", dnsMax, dnsErrors, samples)
+		result.degraded = dnsMax >= 1000 || dnsErrors > 0
+	}
+	if count := samples - dnsErrors; count > 0 {
+		result.Message += fmt.Sprintf("; 线路探测 %s：TCP失败率 %d%%，慢连接率 %d%%，样本 %d，延迟 %dms（面板视角，非ICMP丢包率）", address, failed*100/count, slow*100/count, count, result.Latency)
+	} else {
+		result.Message += "; DNS解析失败，未执行TCP连接"
+	}
 	pingCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	output, _ := exec.CommandContext(pingCtx, "ping", "-n", "-c", "10", "-i", "0.2", "-W", "1", node.Address).CombinedOutput()
@@ -491,19 +546,42 @@ func (hc *HealthChecker) applyNetworkQuality(node *repository.Node, result *Heal
 	} else {
 		result.Message += "; ICMP丢包率未测得"
 	}
+	v6Reachable := false
+	if v6probe != nil {
+		ms := <-v6probe
+		v6Reachable = ms > 0
+		if ms < 0 {
+			result.Message += "; IPv6 TCP 探测失败"
+		} else {
+			result.Message += fmt.Sprintf("; IPv6 TCP %dms", ms)
+		}
+		result.degraded = result.degraded || ms < 0 || ms >= 1000
+		if ms > 0 && failed >= 3 && result.Status == repository.HealthCheckStatusSuccess {
+			result.Message += "; IPv4 异常，IPv6 可用"
+			result.degraded = true
+			result.Latency = ms
+		}
+	}
 	recordTCPProbeQuality(result, failed, slow)
+	// Concurrent dials can share one DNS lookup. Leave DNS-only outages
+	// to the primary checks and warn separately on persistent resolver issues.
+	if failed >= 3 && !result.syncGrace && !v6Reachable {
+		result.Status = repository.HealthCheckStatusFailed
+		result.Message = strings.Replace(result.Message, "All checks passed", "代理线路探测失败", 1)
+	} else if result.degraded {
+		result.Message = strings.Replace(result.Message, "All checks passed", "主服务可用，线路质量异常", 1)
+	}
 }
 
 func recordTCPProbeQuality(result *HealthCheckResult, failed, slow int) {
-	// This short burst measures link quality. The main service probes
-	// determine health with the configured timeout and TLS checks.
+	result.degraded = result.degraded || slow >= 3 || failed >= 2
 	if slow >= 3 {
 		result.Message += "; TCP 慢连接偏多"
 	}
 	if failed < 2 {
 		return
 	}
-	result.Message += fmt.Sprintf("; TCP探测失败 %d/5", failed)
+	result.Message += fmt.Sprintf("; TCP探测失败 %d次", failed)
 }
 
 var packetLossPattern = regexp.MustCompile(`([0-9.]+)% packet loss`)
@@ -778,6 +856,11 @@ func (hc *HealthChecker) probeSample(ctx context.Context, node *repository.Node,
 		}
 		health.CheckedCount++
 		endpointHealth := hc.checkProxyEndpoint(node, proxyModel, host)
+		if !endpointHealth.Reachable && !endpointHealth.TLSFailure {
+			if alternate := proxylib.DualStackIPv6(node, proxyModel, host); alternate != "" {
+				endpointHealth = hc.checkProxyEndpoint(node, proxyModel, alternate)
+			}
+		}
 		hc.stateMu.Lock()
 		if hc.probeFailures[node.ID] == nil {
 			hc.probeFailures[node.ID] = make(map[int64]bool)
@@ -851,7 +934,11 @@ func (hc *HealthChecker) checkProxyEndpoint(node *repository.Node, proxyModel *r
 		return proxyEndpointHealth{Reason: "TCP connection failed"}
 	}
 
-	serverName := resolveProxyTLSServerName(node, proxyModel, host)
+	identity := resolveHealthCheckProxyHost(node, proxyModel)
+	if identity == "" {
+		identity = host
+	}
+	serverName := resolveProxyTLSServerName(node, proxyModel, identity)
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	rawConn, err := net.DialTimeout("tcp", address, hc.config.Load().Timeout)
 	if err != nil {
@@ -1001,6 +1088,14 @@ func (hc *HealthChecker) handleCheckResult(node *repository.Node, result *Health
 	defer hc.stateMu.Unlock()
 
 	oldStatus := node.Status
+	if result.degraded && result.Status == repository.HealthCheckStatusSuccess && oldStatus == repository.NodeStatusOnline && !result.syncGrace {
+		hc.qualityWarnings[node.ID]++
+		if hc.qualityWarnings[node.ID] >= 3 {
+			hc.sendStatusChangeNotification(node, oldStatus, "degraded", result.Message)
+		}
+	} else {
+		delete(hc.qualityWarnings, node.ID)
+	}
 
 	// 总是更新延迟（无论健康检查是否成功）
 	// 延迟反映的是网络连通性，即使服务不健康也应该记录

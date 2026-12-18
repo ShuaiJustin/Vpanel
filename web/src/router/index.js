@@ -25,6 +25,7 @@ const Roles = () => import(/* webpackChunkName: "users" */ '../views/Roles.vue')
 // 监控统计 - 按需加载
 const SystemMonitor = () => import(/* webpackChunkName: "monitor" */ '../views/SystemMonitor.vue')
 const TrafficMonitor = () => import(/* webpackChunkName: "monitor" */ '../views/TrafficMonitor.vue')
+const NodeIPMonitor = () => import(/* webpackChunkName: "monitor" */ '../views/NodeIPMonitor.vue')
 const Stats = () => import(/* webpackChunkName: "monitor" */ '../views/Stats.vue')
 
 // 系统管理 - 按需加载
@@ -130,6 +131,7 @@ const adminRoutePermissionMeta = Object.freeze({
   AdminRoles: { permissionsAll: ['role:read'] },
   AdminSystemMonitor: { permissionsAll: ['system:read'] },
   AdminTrafficMonitor: { permissionsAll: ['stats:read', 'system:read'] },
+  AdminNodeIPMonitor: { permissionsAll: ['system:read'] },
   AdminStats: { permissionsAll: ['stats:read'] },
   AdminSettings: { permissionsAll: ['system:write'] },
   AdminAuthSettings: { permissionsAll: ['system:write'] },
@@ -299,6 +301,16 @@ const routes = [
         meta: { 
           requiresAuth: true,
           title: '流量监控',
+          roles: ['admin']
+        }
+      },
+      {
+        path: 'node-ip-monitor',
+        name: 'AdminNodeIPMonitor',
+        component: NodeIPMonitor,
+        meta: {
+          requiresAuth: true,
+          title: '节点监控',
           roles: ['admin']
         }
       },

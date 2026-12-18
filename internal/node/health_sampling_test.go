@@ -117,8 +117,13 @@ func TestNetworkQualityRecordsTCPFailure(t *testing.T) {
 	result := &HealthCheckResult{Status: repository.HealthCheckStatusSuccess}
 	hc.applyNetworkQuality(&repository.Node{ID: 1, Address: "127.0.0.1"}, result)
 	require.Equal(t, -1, result.Latency)
-	require.Equal(t, repository.HealthCheckStatusSuccess, result.Status)
+	require.Equal(t, repository.HealthCheckStatusFailed, result.Status)
 	require.Contains(t, result.Message, "TCP失败率 100%")
+	grace := &HealthCheckResult{Status: repository.HealthCheckStatusSuccess, syncGrace: true}
+	hc.applyNetworkQuality(&repository.Node{ID: 1, Address: "localhost"}, grace)
+	require.Equal(t, repository.HealthCheckStatusSuccess, grace.Status)
+	require.Contains(t, grace.Message, "DNS最大耗时")
+	require.Contains(t, grace.Message, "TCP失败率 100%")
 }
 
 func TestNetworkQualityDistinguishesSlowAndFailedConnections(t *testing.T) {
@@ -331,4 +336,23 @@ func TestHealthCheckKeepsSamplingPastDeniedOwners(t *testing.T) {
 	require.Equal(t, 1, health.CheckedCount, "the only port that should be open was probed in the same check")
 	require.False(t, health.AllReachable)
 	require.LessOrEqual(t, lookups, 12)
+}
+
+func TestSustainedQualityWarningOutbox(t *testing.T) {
+	n := &repository.Node{ID: 1, Status: repository.NodeStatusOnline}
+	hc := NewHealthChecker(nil, recoveryNodeRepository{node: n}, nil, nil, nil, logger.NewNopLogger())
+	svc, count := newHealthAlertOutbox(t)
+	hc.SetNotificationService(svc)
+	r := &HealthCheckResult{Status: repository.HealthCheckStatusSuccess}
+	recordTCPProbeQuality(r, 2, 0)
+	hc.handleCheckResult(n, r)
+	hc.handleCheckResult(n, &HealthCheckResult{Status: repository.HealthCheckStatusSuccess})
+	for i := 0; i < 2; i++ {
+		hc.handleCheckResult(n, r)
+	}
+	count(0)
+	hc.handleCheckResult(n, r)
+	hc.handleCheckResult(n, r)
+	count(1)
+	require.Equal(t, repository.NodeStatusOnline, n.Status)
 }
