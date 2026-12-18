@@ -48,7 +48,7 @@
         </template>
         <div class="current-plan-info">
           <div class="plan-name">
-            {{ currentPlan.name }}
+            {{ displayPlanName(currentPlan.name) }}
           </div>
           <div class="plan-details">
             <span>价格: ¥{{ formatPrice(currentPlan.price) }} / {{ formatPlanType(currentPlan.plan_type) }} · {{ currentPlan.duration }}天</span>
@@ -105,7 +105,7 @@
           </div>
         </template>
         <template #default>
-          将于 {{ formatDate(pendingDowngrade.effective_at) }} 降级至 {{ pendingDowngrade.new_plan?.name }}
+          将于 {{ formatDate(pendingDowngrade.effective_at) }} 降级至 {{ displayPlanName(pendingDowngrade.new_plan?.name) }}
         </template>
       </el-alert>
 
@@ -174,7 +174,7 @@
 
             <div class="plan-header">
               <h3 class="plan-name">
-                {{ plan.name }}
+                {{ displayPlanName(plan.name) }}
               </h3>
             </div>
 
@@ -207,11 +207,11 @@
         <div class="result-content">
           <div class="result-row">
             <span>当前套餐</span>
-            <span>{{ changeResult.current_plan?.name }}</span>
+            <span>{{ displayPlanName(changeResult.current_plan?.name) }}</span>
           </div>
           <div class="result-row">
             <span>新套餐</span>
-            <span>{{ changeResult.new_plan?.name }}</span>
+            <span>{{ displayPlanName(changeResult.new_plan?.name) }}</span>
           </div>
           <div class="result-row">
             <span>剩余天数</span>
@@ -265,6 +265,7 @@
 </template>
 
 <script setup>
+import { displayPlanName } from '@/utils/planDisplay'
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -396,7 +397,7 @@ const confirmUpgrade = async () => {
 
   try {
     await ElMessageBox.confirm(
-      `确定要升级到 ${selectedPlan.value.name} 吗？将从余额扣除 ¥${formatPrice(changeResult.value.price_difference)}`,
+      `确定要升级到 ${displayPlanName(selectedPlan.value.name)} 吗？将从余额扣除 ¥${formatPrice(changeResult.value.price_difference)}`,
       '确认升级',
       { type: 'warning' }
     )
@@ -445,7 +446,7 @@ const confirmDowngrade = async () => {
 
   try {
     await ElMessageBox.confirm(
-      `确定要降级到 ${selectedPlan.value.name} 吗？降级将在当前套餐到期后生效，仍需付款续费才能继续使用`,
+      `确定要降级到 ${displayPlanName(selectedPlan.value.name)} 吗？降级将在当前套餐到期后生效，仍需付款续费才能继续使用`,
       '确认降级',
       { type: 'warning' }
     )

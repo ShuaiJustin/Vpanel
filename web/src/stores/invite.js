@@ -10,6 +10,7 @@ export const useInviteStore = defineStore('invite', () => {
   const commissions = ref([])
   const stats = ref(null)
   const earnings = ref(null)
+  const commissionPolicy = ref(null)
   const loading = ref(false)
   const error = ref(null)
   const referralPagination = ref({ page: 1, pageSize: 10, total: 0 })
@@ -95,6 +96,7 @@ export const useInviteStore = defineStore('invite', () => {
     try {
       const response = await invitesApi.getStats()
       stats.value = response.stats
+      commissionPolicy.value = response.commission_policy ?? null
       return response
     } catch (err) {
       console.error('Fetch stats error:', err)
@@ -180,6 +182,7 @@ export const useInviteStore = defineStore('invite', () => {
     referrals,
     commissions,
     stats,
+    commissionPolicy,
     earnings,
     loading,
     error,

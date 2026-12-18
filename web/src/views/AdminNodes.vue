@@ -244,7 +244,7 @@
         </div>
       </template>
 
-      <div class="table-shell">
+      <div class="table-shell identity-table">
         <el-table
           v-loading="nodeStore.loading"
           :data="visibleNodes"
@@ -351,6 +351,7 @@
 
           <el-table-column label="负载与同步" min-width="220">
             <template #default="{ row }">
+              <strong v-if="isMobile" class="mobile-action-identity">{{ row.name }} · 负载与同步</strong>
               <div class="stack-cell">
                 <div class="stack-item">
                   <span class="stack-label">用户负载</span>
@@ -435,6 +436,7 @@
 
           <el-table-column label="操作" width="180" fixed="right" align="right">
             <template #default="{ row }">
+              <strong v-if="isMobile" class="mobile-action-identity">{{ row.name }} · #{{ row.id }}</strong>
               <div class="operation-btns">
                 <el-button
                   size="small"

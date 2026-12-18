@@ -23,7 +23,7 @@
       <template #header>
         <span>确认套餐</span>
       </template>
-      <p>{{ checkoutPlan.name }} · ¥{{ formatPrice(checkoutPlan.price) }}</p>
+      <p>{{ displayPlanName(checkoutPlan.name) }} · ¥{{ formatPrice(checkoutPlan.price) }}</p>
       <el-form label-position="top" @submit.prevent="createCheckoutOrder">
         <el-form-item v-if="checkoutPlan.price > 0" label="优惠券码" :error="checkoutError">
           <div style="display: flex; gap: 8px; width: 100%;">
@@ -76,7 +76,7 @@
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="套餐">
-            {{ order.plan_name || `套餐 #${order.plan_id}` }}
+            {{ displayPlanName(order.plan_name) || `套餐 #${order.plan_id}` }}
           </el-descriptions-item>
           <el-descriptions-item label="原价">
             ¥{{ formatPrice(order.original_amount) }}
@@ -334,6 +334,7 @@
 </template>
 
 <script setup>
+import { displayPlanName } from '@/utils/planDisplay'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'

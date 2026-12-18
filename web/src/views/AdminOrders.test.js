@@ -9,7 +9,7 @@ vi.mock('@/api/index', () => ({
   paymentsApi: { getMethods: async () => ({ methods: [] }) }
 }))
 vi.mock('element-plus', () => ({
-  ElMessage: { error: vi.fn(), success: vi.fn() },
+  ElMessage: { warning: vi.fn(), error: vi.fn(), success: vi.fn() },
   ElMessageBox: { confirm: vi.fn() }
 }))
 
@@ -19,7 +19,7 @@ function mountPage() {
   return shallowMount(AdminOrders, { global: {
     directives: { loading: () => {} },
     stubs: {
-      AdminStickyChrome: true, ElTable: true, ElTableColumn: true,
+      ElEmpty: true, ElSkeleton: true, AdminStickyChrome: true, ElTable: true, ElTableColumn: true,
       ElOption: true, ElSelect: true, ElDatePicker: true, ElInputNumber: true,
       ElPagination: true, ElDescriptions: true, ElDescriptionsItem: true, ElTag: true,
       ElDialog: {
@@ -37,6 +37,27 @@ function mountPage() {
     }
   } })
 }
+
+describe('mobile order filters', () => {
+  it('waits for the first response and submits only complete, ordered dates', async () => {
+    admin.list.mockReset().mockResolvedValue({ orders: [], total: 46 })
+    const wrapper = mountPage()
+    expect(wrapper.vm.ordersReady).toBe(false)
+    await flushPromises()
+    expect(wrapper.vm.ordersReady).toBe(true)
+    wrapper.vm.setOrderDate(0, '2026-12-10')
+    await wrapper.vm.applyFilters()
+    wrapper.vm.setOrderDate(1, '2026-12-09')
+    await wrapper.vm.applyFilters()
+    expect(admin.list).toHaveBeenCalledTimes(1)
+    wrapper.vm.setOrderDate(1, '2026-12-12')
+    await wrapper.vm.applyFilters()
+    expect(admin.list).toHaveBeenLastCalledWith(expect.objectContaining({
+      start_date: '2026-12-10 00:00:00', end_date: '2026-12-12 23:59:59'
+    }))
+    wrapper.unmount()
+  })
+})
 
 describe('refund confirmation', () => {
   beforeEach(() => {

@@ -169,7 +169,7 @@
         </div>
 
         <!-- 快捷导入与短链 -->
-        <div class="quick-import-actions" style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px;">
+        <div class="quick-import-actions" >
           <el-button
             v-if="subscriptionStore.shortLink"
             size="small"
@@ -923,4 +923,17 @@ onBeforeUnmount(() => {
     align-items: flex-start;
   }
 }
+
+.quick-import-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+@media (max-width: 768px) {
+  .format-selector :deep(.el-radio-group), .quick-import-actions {
+    display: grid; width: 100%; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
+  }
+  .format-selector :deep(.el-radio-button__inner), .quick-import-actions :deep(.el-button) {
+    width: 100%; height: auto; min-height: 44px; margin: 0; white-space: normal;
+    padding: 10px 6px; border-radius: 8px; line-height: 1.4; font-size: 14px;
+  }
+  .format-selector :deep(.el-radio-button__inner) { border-left: var(--el-border); }
+}
+
 </style>

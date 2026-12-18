@@ -12,18 +12,18 @@ import (
 
 // HelpArticle represents a knowledge base article in the database.
 type HelpArticle struct {
-	ID           int64     `gorm:"primaryKey;autoIncrement"`
-	Slug         string    `gorm:"uniqueIndex;size:128;not null"`
-	Title        string    `gorm:"size:256;not null"`
-	Content      string    `gorm:"type:text;not null"`
-	Category     string    `gorm:"size:64;index"`
-	Tags         string    `gorm:"size:512"`
-	ViewCount    int64     `gorm:"default:0"`
-	HelpfulCount int64     `gorm:"default:0"`
-	IsPublished  bool      `gorm:"default:false;index"`
-	IsFeatured   bool      `gorm:"default:false"`
-	CreatedAt    time.Time `gorm:"autoCreateTime"`
-	UpdatedAt    time.Time `gorm:"autoUpdateTime"`
+	ID           int64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	Slug         string    `gorm:"uniqueIndex;size:128;not null" json:"slug"`
+	Title        string    `gorm:"size:256;not null" json:"title"`
+	Content      string    `gorm:"type:text;not null" json:"content"`
+	Category     string    `gorm:"size:64;index" json:"category"`
+	Tags         string    `gorm:"size:512" json:"tags"`
+	ViewCount    int64     `gorm:"default:0" json:"view_count"`
+	HelpfulCount int64     `gorm:"default:0" json:"helpful_count"`
+	IsPublished  bool      `gorm:"default:false;index" json:"is_published"`
+	IsFeatured   bool      `gorm:"default:false" json:"is_featured"`
+	CreatedAt    time.Time `gorm:"autoCreateTime" json:"created_at"`
+	UpdatedAt    time.Time `gorm:"autoUpdateTime" json:"updated_at"`
 }
 
 // TableName returns the table name for HelpArticle.
@@ -88,6 +88,7 @@ type HelpArticleRepository interface {
 
 	// GetCategories retrieves all unique categories.
 	GetCategories(ctx context.Context) ([]string, error)
+	CategoryCounts(ctx context.Context) (map[string]int64, error)
 }
 
 // helpArticleRepository implements HelpArticleRepository.
@@ -298,4 +299,17 @@ func (r *helpArticleRepository) GetCategories(ctx context.Context) ([]string, er
 		return nil, errors.NewDatabaseError("failed to get categories", result.Error)
 	}
 	return categories, nil
+}
+
+func (r *helpArticleRepository) CategoryCounts(ctx context.Context) (map[string]int64, error) {
+	var rows []struct {
+		Category string
+		Total    int64
+	}
+	err := r.db.WithContext(ctx).Model(&HelpArticle{}).Where("is_published = ?", true).Select("category, COUNT(*) AS total").Group("category").Scan(&rows).Error
+	counts := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		counts[row.Category] = row.Total
+	}
+	return counts, err
 }

@@ -756,7 +756,7 @@ func (s *Service) sendTelegramWithConfig(botToken, chatID, message string) error
 
 	resp, err := s.client.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		return err
+		return fmt.Errorf("telegram API request failed")
 	}
 	defer resp.Body.Close()
 

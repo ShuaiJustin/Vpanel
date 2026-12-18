@@ -172,8 +172,10 @@ type SystemSettings struct {
 	SMTPPasswordConfigured bool   `json:"smtp_password_configured"`
 
 	// Telegram settings
-	TelegramBotToken string `json:"-"` // Hidden in JSON responses
-	TelegramChatID   string `json:"telegram_chat_id"`
+	TelegramBotTokenConfigured bool   `json:"telegram_bot_token_configured"`
+	TelegramBotUsername        string `json:"telegram_bot_username"`
+	TelegramBotToken           string `json:"-"` // Hidden in JSON responses
+	TelegramChatID             string `json:"telegram_chat_id"`
 
 	// Rate limiting
 	RateLimitEnabled  bool `json:"rate_limit_enabled"`
@@ -236,23 +238,23 @@ func DefaultSettings() *SystemSettings {
 		// 默认与 config.yaml.example / Dockerfile EXPOSE 对齐 (8080)。
 		// 若 admin 在 UI 改了端口，会持久化到 settings 表并在重启时覆盖
 		// cfg.Server.Port；保持默认就不会触发覆盖。
-		PanelPort:          8080,
-		PanelBasePath:      "/",
-		PublicURL:          strings.TrimSuffix(strings.TrimSpace(os.Getenv("V_SERVER_PUBLIC_URL")), "/"),
-		CORSOrigins:        strings.TrimSpace(os.Getenv("V_SERVER_CORS_ORIGINS")),
-		ProxyMode:          "compatible",
-		Timezone:           "Asia/Shanghai",
-		DBType:             "sqlite",
-		DBPort:             3306,
-		DBName:             "v_panel",
-		DBUser:             "root",
-		SQLitePath:         "./data/v.db",
-		LogLevel:           "info",
-		LogRetentionDays:   30,
-		LogPath:            "./logs",
-		EnableAccessLog:    true,
-		EnableOperationLog: true,
-		SMTPPort:           587,
+		PanelPort:               8080,
+		PanelBasePath:           "/",
+		PublicURL:               strings.TrimSuffix(strings.TrimSpace(os.Getenv("V_SERVER_PUBLIC_URL")), "/"),
+		CORSOrigins:             strings.TrimSpace(os.Getenv("V_SERVER_CORS_ORIGINS")),
+		ProxyMode:               "compatible",
+		Timezone:                "Asia/Shanghai",
+		DBType:                  "sqlite",
+		DBPort:                  3306,
+		DBName:                  "v_panel",
+		DBUser:                  "root",
+		SQLitePath:              "./data/v.db",
+		LogLevel:                "info",
+		LogRetentionDays:        30,
+		LogPath:                 "./logs",
+		EnableAccessLog:         true,
+		EnableOperationLog:      true,
+		SMTPPort:                587,
 		RateLimitEnabled:        true,
 		RateLimitRequests:       100,
 		RateLimitWindow:         60, // seconds
@@ -747,8 +749,10 @@ func (s *Service) GetSystemSettings(ctx context.Context) (*SystemSettings, error
 		settings.SMTPPassword = v
 		settings.SMTPPasswordConfigured = v != ""
 	}
+	settings.TelegramBotUsername = allSettings["telegram_bot_username"]
 	if v, ok := allSettings["telegram_bot_token"]; ok {
 		settings.TelegramBotToken = v
+		settings.TelegramBotTokenConfigured = strings.TrimSpace(v) != ""
 	}
 	if v, ok := allSettings["telegram_chat_id"]; ok {
 		settings.TelegramChatID = v
@@ -931,6 +935,7 @@ func (s *Service) UpdateSystemSettingsWithOptions(ctx context.Context, settings 
 	if settings.TelegramBotToken != "" {
 		updates["telegram_bot_token"] = settings.TelegramBotToken
 	}
+	updates["telegram_bot_username"] = settings.TelegramBotUsername
 	updates["telegram_chat_id"] = settings.TelegramChatID
 
 	updates["tunnel_enabled"] = boolToString(settings.TunnelEnabled)

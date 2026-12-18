@@ -1694,3 +1694,88 @@ body.admin-shell-active {
     left: auto !important;
   }
 }
+
+.app-container .content .content-filters .toolbar-filters {
+  display: grid;
+  grid-template-columns: auto minmax(130px, 1fr) auto minmax(130px, 1fr);
+  align-items: center;
+  flex: 1;
+}
+.mobile-scroll-hint { display: none; }
+.admin-mobile-list, .admin-mobile-record, .mobile-dates {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+.admin-mobile-record {
+  padding: 14px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 12px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.admin-mobile-record strong { color: var(--el-text-color-primary); }
+.admin-mobile-record summary { cursor: pointer; color: var(--el-color-primary); }
+.admin-mobile-record .operation-btns { flex-wrap: wrap; align-items: center; }
+.plan-summary { margin-bottom: 8px; font-weight: 600; color: var(--el-text-color-primary); }
+@media (max-width: 768px) {
+  .mobile-scroll-hint { display: block; font-size: 13px; color: var(--el-text-color-regular); }
+  .app-container .content .content-filters .toolbar-filters {
+    grid-template-columns: auto minmax(0, 1fr);
+    flex-basis: 100%;
+  }
+  .admin-shell-active .mobile-dates .el-date-editor,
+  .admin-shell-active .el-dialog .el-form--label-top :is(.el-select, .el-input-number) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .admin-shell-active .el-dialog .el-form--label-top .el-form-item__content {
+    min-width: 0;
+    margin-left: 0 !important;
+    overflow-wrap: anywhere;
+  }
+  .admin-shell-active .el-dialog .el-form--label-top .el-form-item__label {
+    width: auto !important;
+  }
+  .admin-shell-active .el-dialog .el-radio-group { gap: 6px; }
+  .admin-shell-active .el-dialog .el-radio { white-space: normal; margin-right: 8px; }
+}
+.mobile-dates input[type="datetime-local"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  min-height: 44px;
+  font: inherit;
+  color: var(--el-text-color-primary);
+  background-color: var(--el-bg-color);
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+}
+
+.mobile-action-identity { display: block; margin: 8px 0; overflow-wrap: anywhere; white-space: normal; }
+@media (max-width: 768px) {
+  .app-container .content .identity-table :is(.el-table, .el-table__body, .el-scrollbar__view, .el-table__empty-block) {
+    width: 100% !important;
+    min-width: 0 !important;
+    display: block;
+  }
+  .identity-table :is(.el-table__header-wrapper, colgroup) { display: none; }
+  .identity-table tbody { display: block; }
+  .identity-table .el-table__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-bottom: 6px solid var(--el-fill-color);
+  }
+  .identity-table .el-table__row td.el-table__cell { display: block; position: static; text-align: left; }
+  .app-container .content .identity-table .el-table__row td.el-table__cell > .cell { display: block; }
+  .identity-table .el-table__row .cell { white-space: normal; overflow-wrap: anywhere; }
+  .identity-table .el-table__row .mobile-action-identity { width: 100%; flex: 0 0 100%; }
+  .identity-table .el-table__row td.el-table__cell > .cell { flex-wrap: wrap; }
+  .identity-table .el-table__row .el-table-fixed-column--right::before { display: none; }
+}

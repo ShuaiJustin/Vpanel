@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -184,8 +185,9 @@ type UpdateSettingsRequest struct {
 	SMTPPassword   *string `json:"smtp_password"`
 
 	// Telegram settings
-	TelegramBotToken *string `json:"telegram_bot_token"`
-	TelegramChatID   *string `json:"telegram_chat_id"`
+	TelegramBotUsername *string `json:"telegram_bot_username"`
+	TelegramBotToken    *string `json:"telegram_bot_token"`
+	TelegramChatID      *string `json:"telegram_chat_id"`
 
 	// Rate limiting
 	RateLimitEnabled  *bool `json:"rate_limit_enabled"`
@@ -443,11 +445,27 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	if req.SMTPPassword != nil {
 		currentSettings.SMTPPassword = *req.SMTPPassword
 	}
-	if req.TelegramBotToken != nil {
-		currentSettings.TelegramBotToken = *req.TelegramBotToken
+	if req.TelegramBotUsername != nil {
+		name := strings.TrimPrefix(strings.TrimSpace(*req.TelegramBotUsername), "@")
+		if name != "" && !telegramNamePattern.MatchString(name) {
+			middleware.RespondWithError(c, errors.NewValidationError("机器人用户名格式错误", map[string]interface{}{"telegram_bot_username": "请填写以 bot 结尾的用户名"}))
+			return
+		}
+		currentSettings.TelegramBotUsername = name
+	}
+	if req.TelegramBotToken != nil && strings.TrimSpace(*req.TelegramBotToken) != "" {
+		currentSettings.TelegramBotToken = strings.TrimSpace(*req.TelegramBotToken)
 	}
 	if req.TelegramChatID != nil {
-		currentSettings.TelegramChatID = *req.TelegramChatID
+		currentSettings.TelegramChatID = strings.TrimSpace(*req.TelegramChatID)
+		if id := currentSettings.TelegramChatID; id != "" && !telegramChatPattern.MatchString(id) {
+			middleware.RespondWithError(c, errors.NewValidationError("Chat ID 格式错误", nil))
+			return
+		}
+	}
+	if (req.TelegramChatID != nil || req.TelegramBotUsername != nil) && (currentSettings.TelegramChatID != "" || currentSettings.TelegramBotUsername != "") && currentSettings.TelegramBotToken == "" {
+		middleware.RespondWithError(c, errors.NewValidationError("请先配置 Bot Token", nil))
+		return
 	}
 	if req.RateLimitEnabled != nil {
 		currentSettings.RateLimitEnabled = *req.RateLimitEnabled
@@ -688,6 +706,7 @@ func publicSystemSettings(systemSettings *settings.SystemSettings) *settings.Sys
 		return nil
 	}
 	output := *systemSettings
+	output.TelegramBotTokenConfigured = strings.TrimSpace(systemSettings.TelegramBotToken) != ""
 	output.Auth = settings.PublicAuthSettings(output.Auth)
 	return &output
 }
@@ -2266,3 +2285,6 @@ func resolveCertPath(p string) string {
 	}
 	return filepath.Join("/app", p)
 }
+
+var telegramNamePattern = regexp.MustCompile("(?i)^[a-z0-9_]{2,29}bot$")
+var telegramChatPattern = regexp.MustCompile("^-?[0-9]+$")

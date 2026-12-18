@@ -91,7 +91,23 @@
       </div>
 
       <div
-        v-else
+        v-else-if="orders.length && isMobile" class="order-cards"
+      >
+        <article v-for="row in orders" :key="row.id">
+          <strong>{{ row.order_no }}</strong>
+          <div>{{ displayPlanName(row.plan_name) || `套餐 #${row.plan_id}` }}</div>
+          <div>¥{{ formatPrice(row.pay_amount) }} · {{ getStatusInfo(row.status, row.payment_expired).label }}</div>
+          <div v-if="row.discount_amount">优惠 ¥{{ formatPrice(row.discount_amount) }}</div>
+          <div>创建于 {{ row.created_at }}</div>
+          <div class="row-actions">
+            <el-button v-if="row.status === 'pending' && !row.payment_expired" type="primary" @click="goToPay(row)">去支付</el-button>
+            <el-button v-if="row.status === 'pending' && !row.payment_expired && (!row.coupon_id || !row.payment_method)" @click="handleCancel(row)">取消</el-button>
+            <el-button @click="viewDetail(row)">详情</el-button>
+          </div>
+        </article>
+      </div>
+      <div
+        v-else-if="orders.length"
         class="table-wrap"
       >
         <el-table
@@ -108,7 +124,7 @@
             min-width="160"
           >
             <template #default="{ row }">
-              {{ row.plan_name || `套餐 #${row.plan_id}` }}
+              {{ displayPlanName(row.plan_name) || `套餐 #${row.plan_id}` }}
             </template>
           </el-table-column>
           <el-table-column
@@ -184,10 +200,11 @@
         description="暂无订单"
       >
         <template #description>
-          <p class="empty-description">您还没有订单，先去挑一个适合自己的套餐吧。</p>
+          <p class="empty-description">{{ statusFilter ? '该状态下暂无订单，请切换筛选条件。' : '您还没有订单，先去挑一个适合自己的套餐吧。' }}</p>
         </template>
         <el-button
           type="primary"
+          v-if="!statusFilter"
           @click="goToPlans"
         >
           去购买套餐
@@ -226,7 +243,7 @@
           {{ currentOrder.order_no }}
         </el-descriptions-item>
         <el-descriptions-item label="套餐">
-          {{ currentOrder.plan_name || `套餐 #${currentOrder.plan_id}` }}
+          {{ displayPlanName(currentOrder.plan_name) || `套餐 #${currentOrder.plan_id}` }}
         </el-descriptions-item>
         <el-descriptions-item label="原价">
           ¥{{ formatPrice(currentOrder.original_amount) }}
@@ -255,7 +272,7 @@
           </el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="支付方式">
-          {{ getMethodLabel(currentOrder.payment_method) }}
+          {{ currentOrder.payment_method ? getMethodLabel(currentOrder.payment_method) : currentOrder.balance_used > 0 && !currentOrder.pay_amount ? '余额支付' : '未记录' }}
         </el-descriptions-item>
         <el-descriptions-item label="创建时间">
           {{ currentOrder.created_at }}
@@ -266,7 +283,7 @@
         >
           {{ currentOrder.paid_at }}
         </el-descriptions-item>
-        <el-descriptions-item label="过期时间">
+        <el-descriptions-item label="订单支付截止时间">
           {{ currentOrder.expired_at || '-' }}
         </el-descriptions-item>
       </el-descriptions>
@@ -296,6 +313,7 @@
 </template>
 
 <script setup>
+import { displayPlanName } from '@/utils/planDisplay'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -612,4 +630,9 @@ onMounted(fetchOrders)
     justify-content: center;
   }
 }
+
+.order-cards article { display: grid; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--el-border-color); overflow-wrap: anywhere; }
+.order-cards .row-actions { flex-wrap: wrap; }
+.order-cards .el-button { min-height: 44px; margin: 0; }
+
 </style>

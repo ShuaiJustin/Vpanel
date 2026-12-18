@@ -10,15 +10,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"gorm.io/gorm"
 	"v/internal/commercial/coupon"
 	"v/internal/commercial/order"
 	"v/internal/commercial/refund"
+	"v/internal/database/repository"
 	"v/internal/logger"
 	"v/internal/monitor"
 )
 
 // OrderHandler handles order-related requests.
 type OrderHandler struct {
+	ledger        *gorm.DB
 	orderService  *order.Service
 	refundService *refund.Service
 	auditService  monitor.AuditService
@@ -140,7 +143,7 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusCreated, gin.H{"order": h.toOrderResponse(o)})
+	c.JSON(http.StatusCreated, gin.H{"order": h.orderDetail(c, o)})
 }
 
 // GetOrder returns an order by ID.
@@ -174,7 +177,7 @@ func (h *OrderHandler) GetOrder(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"order": h.toOrderResponse(o)})
+	c.JSON(http.StatusOK, gin.H{"order": h.orderDetail(c, o)})
 }
 
 // GetOrderByOrderNo returns an order by order number for the current user.
@@ -207,7 +210,7 @@ func (h *OrderHandler) GetOrderByOrderNo(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"order": h.toOrderResponse(o)})
+	c.JSON(http.StatusOK, gin.H{"order": h.orderDetail(c, o)})
 }
 
 // ListUserOrders returns orders for the current user.
@@ -435,6 +438,26 @@ func parseOrderFilterTime(value string, inclusiveEnd bool) (time.Time, error) {
 	}
 
 	return time.Time{}, errors.New("invalid time format")
+}
+
+// WithLedger enables read-only reconciliation of legacy order details.
+func (h *OrderHandler) WithLedger(db *gorm.DB) *OrderHandler {
+	h.ledger = db
+	return h
+}
+
+func (h *OrderHandler) orderDetail(c *gin.Context, o *order.Order) OrderResponse {
+	resp := h.toOrderResponse(o)
+	if h.ledger == nil || resp.PaymentMethod != "" || o.PayAmount <= 0 || o.Status == order.StatusPending {
+		return resp
+	}
+	var count int64
+	err := h.ledger.WithContext(c.Request.Context()).Model(&repository.BalanceTransaction{}).
+		Where("user_id = ? AND order_id = ? AND type = ? AND amount = ? AND description = ?", o.UserID, o.ID, repository.BalanceTxTypePurchase, -o.PayAmount, "Balance payment for order "+o.OrderNo).Count(&count).Error
+	if err == nil && count == 1 {
+		resp.PaymentMethod = "balance"
+	}
+	return resp
 }
 
 func (h *OrderHandler) toOrderResponse(o *order.Order) OrderResponse {

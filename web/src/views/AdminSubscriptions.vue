@@ -349,6 +349,7 @@
           </div>
         </div>
 
+        <strong class="mobile-action-identity">{{ row.username_display }} · 用户 #{{ row.user_id }}</strong>
         <div class="mobile-card__actions operation-btns">
           <el-button
             size="small"

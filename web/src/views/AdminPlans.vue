@@ -61,7 +61,27 @@
     </AdminStickyChrome>
     <div class="admin-page-body">
 
-    <div class="table-shell">
+    <div v-if="isMobile" v-loading="loading" class="admin-mobile-list">
+      <article v-for="row in plans" :key="row.id" class="admin-mobile-record">
+        <strong>{{ row.name }} · #{{ row.id }}</strong>
+        <span>¥{{ formatPrice(row.price) }} · {{ formatPlanType(row.plan_type) }} · {{ row.duration }} 天</span>
+        <span>{{ isMonthlyPlan(row) ? '每月流量' : '套餐流量' }} {{ formatTraffic(row.traffic_limit) }}</span>
+        <details>
+          <summary>套餐说明与特性</summary>
+          <p>{{ row.description || '暂无说明' }}</p>
+          <p>{{ row.features?.join('、') }}</p>
+          <p>排序 {{ row.sort_order }} · 并发 IP 节点未执行</p>
+          {{ getBillingHint(row) }}
+        </details>
+        <div class="operation-btns">
+          <el-switch v-model="row.is_active" :aria-label="row.name + '启用状态'" @change="toggleStatus(row)" />
+          <el-button @click="editPlan(row)">编辑</el-button>
+          <el-button type="danger" plain @click="deletePlan(row)">删除</el-button>
+        </div>
+      </article>
+      <el-empty v-if="!loading && !plans.length" description="暂无记录" />
+    </div>
+    <div v-else class="table-shell">
       <el-table
         v-loading="loading"
         :data="plans"
@@ -205,7 +225,7 @@
         v-model:page-size="pagination.pageSize"
         :total="pagination.total"
         :page-sizes="[10, 20, 50]"
-        layout="total, sizes, prev, pager, next"
+        :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
         @current-change="fetchPlans"
         @size-change="handleSizeChange"
       />
@@ -376,6 +396,9 @@
         </el-form-item>
       </el-form>
       <template #footer>
+        <div v-if="isMobile" class="plan-summary">
+          {{ form.price == null ? '价格未填写' : '¥' + Number(form.price).toFixed(2) }} · {{ form.is_active ? '保存后上架' : '保存后停用' }}
+        </div>
         <el-button @click="dialogVisible = false">
           取消
         </el-button>

@@ -130,7 +130,12 @@ func (h *InviteHandler) GetInviteStats(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"stats": stats})
+	result := gin.H{"stats": stats}
+	if h.commissionService != nil {
+		cfg := h.commissionService.GetConfig()
+		result["commission_policy"] = gin.H{"enabled": cfg.Enabled, "rate": cfg.Rate, "delay_days": cfg.SettlementDelay}
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // GetCommissions returns the current user's commissions.

@@ -259,6 +259,9 @@ func (d *Database) AutoMigrate() error {
 		return err
 	}
 
+	if err := seedHelpArticles(d.db); err != nil {
+		return err
+	}
 	if err := d.normalizeCommercialPlanData(context.Background()); err != nil {
 		return err
 	}

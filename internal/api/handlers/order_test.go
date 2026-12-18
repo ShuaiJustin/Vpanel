@@ -665,3 +665,21 @@ func TestOrderAccessControl(t *testing.T) {
 		t.Errorf("Order should belong to user1")
 	}
 }
+
+func TestLegacyOrderDetailRequiresMatchingDebit(t *testing.T) {
+	db := setupOrderTestDB(t)
+	require.NoError(t, db.AutoMigrate(&repository.BalanceTransaction{}))
+	h := NewOrderHandler(nil, logger.NewNopLogger()).WithLedger(db)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("GET", "/", nil)
+	o := &order.Order{ID: 1, OrderNo: "TEST-1", UserID: 2, PayAmount: 300, Status: order.StatusCompleted}
+	tx := repository.BalanceTransaction{UserID: 3, OrderID: &o.ID, Amount: -300, Type: repository.BalanceTxTypePurchase, Description: "Balance payment for order TEST-1"}
+	require.NoError(t, db.Create(&tx).Error)
+	require.Empty(t, h.orderDetail(c, o).PaymentMethod)
+	tx.ID, tx.UserID = 0, 2
+	require.NoError(t, db.Create(&tx).Error)
+	require.Equal(t, "balance", h.orderDetail(c, o).PaymentMethod)
+	require.Empty(t, o.PaymentMethod)
+	o.PaymentMethod = "alipay"
+	require.Equal(t, "alipay", h.orderDetail(c, o).PaymentMethod)
+}

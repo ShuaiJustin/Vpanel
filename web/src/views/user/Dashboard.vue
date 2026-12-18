@@ -1,5 +1,9 @@
 <template>
-  <div class="dashboard-page">
+  <el-skeleton v-if="initializing" :rows="8" animated />
+  <el-alert v-else-if="!profileReady" type="error" :closable="false" title="账户信息加载失败">
+    <el-button @click="loadDashboardData">重试</el-button>
+  </el-alert>
+  <div v-else class="dashboard-page">
     <!-- 欢迎区域 -->
     <div class="welcome-section">
       <div class="welcome-content">
@@ -65,7 +69,7 @@
           <div class="card-content">
             <div class="card-label">在线设备</div>
             <div class="card-value">
-              {{ onlineDevices }} / {{ maxDevicesDisplay }}
+              {{ onlineDevices == null ? "暂不可用" : onlineDevices + " / " + maxDevicesDisplay }}
             </div>
           </div>
         </div>
@@ -284,7 +288,9 @@ const userStore = useUserPortalStore();
 const announcementsStore = usePortalAnnouncementsStore();
 
 // 数据
-const onlineDevices = ref(0);
+const initializing = ref(true);
+const profileReady = ref(false);
+const onlineDevices = ref(null);
 const maxDevices = ref(0);
 const trafficUpdatedAt = ref(null);
 const trafficRefreshInFlight = ref(false);
@@ -564,6 +570,7 @@ function handleVisibilityChange() {
 
 // 加载数据
 async function loadDashboardData() {
+  initializing.value = true;
   const [trafficResult, announcementsResult, devicesResult] =
     await Promise.allSettled([
       refreshTrafficData({ silent: false }),
@@ -571,6 +578,8 @@ async function loadDashboardData() {
       api.get("/user/devices"),
     ]);
 
+  initializing.value = false;
+  profileReady.value = trafficResult.status === "fulfilled" && trafficResult.value === true;
   if (trafficResult.status === "rejected") {
     console.error("Failed to load dashboard traffic data:", trafficResult.reason);
   } else if (trafficResult.value === false) {

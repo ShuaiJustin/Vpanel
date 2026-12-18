@@ -451,3 +451,7 @@ func TestProperty_HelpArticleSearchRelevance(t *testing.T) {
 
 	properties.TestingRun(t)
 }
+
+func (m *mockHelpArticleRepo) CategoryCounts(ctx context.Context) (map[string]int64, error) {
+	return nil, nil
+}

@@ -95,14 +95,14 @@
             {{ article.title }}
           </h3>
           <p class="article-summary">
-            {{ article.summary }}
+            {{ summary(article) }}
           </p>
           <div class="article-meta">
             <el-tag
               size="small"
               type="info"
             >
-              {{ article.category }}
+              {{ getCategoryName(article.category) }}
             </el-tag>
             <span class="view-count">
               <el-icon><View /></el-icon>
@@ -139,7 +139,7 @@
               {{ article.title }}
             </h3>
             <p class="card-summary">
-              {{ article.summary }}
+              {{ summary(article) }}
             </p>
           </button>
         </div>
@@ -155,9 +155,9 @@
           :key="category.key"
           type="button"
           class="category-card"
-          :disabled="category.count === 0"
-          :title="category.count === 0 ? `${category.name}暂无文章` : `浏览${category.name}`"
-          @click="selectCategory(category.key)"
+          :disabled="category.count === 0 && !hasTutorial(category)"
+          :title="hasTutorial(category) ? '查看客户端教程' : category.count === 0 ? `${category.name}暂无文章` : `浏览${category.name}`"
+          @click="hasTutorial(category) ? router.push('/user/download') : selectCategory(category.key)"
         >
           <div class="category-icon">
             <el-icon><component :is="category.icon" /></el-icon>
@@ -166,7 +166,7 @@
             <h3 class="category-name">
               {{ category.name }}
             </h3>
-            <span class="category-count">{{ category.count }} 篇文章</span>
+            <span class="category-count">{{ hasTutorial(category) ? '查看客户端教程' : category.count ? category.count + ' 篇文章' : '暂无文章' }}</span>
           </div>
           <el-icon class="category-arrow">
             <ArrowRight />
@@ -177,6 +177,7 @@
       <!-- 分类文章列表 -->
       <div
         v-if="selectedCategory"
+        ref="articleSection"
         class="category-articles"
       >
         <div class="category-header">
@@ -218,7 +219,7 @@
               {{ article.title }}
             </h3>
             <p class="article-summary">
-              {{ article.summary }}
+              {{ summary(article) }}
             </p>
             <div class="article-meta">
               <span class="view-count">
@@ -278,7 +279,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { nextTick, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { 
   Search, Loading, View, Star, ArrowRight, TrendCharts, ChatDotRound,
@@ -302,6 +303,7 @@ const popularArticles = ref([])
 const categoryArticles = ref([])
 
 // 分类配置
+const hasTutorial = category => !category.count && ['getting-started', 'clients'].includes(category.key)
 const categories = ref([
   { key: 'getting-started', name: '快速入门', icon: QuestionFilled, count: 0 },
   { key: 'account', name: '账户相关', icon: Setting, count: 0 },
@@ -344,14 +346,23 @@ function clearSearch() {
   searchResults.value = []
 }
 
+const articleSection = ref(null)
+function summary(article) {
+  return article.summary || (article.content || '').replace(/<[^>]+>/g, ' ').trim().slice(0, 80)
+}
+
 async function selectCategory(key) {
+  categoryArticles.value = []
   selectedCategory.value = key
   loading.value = true
   loadError.value = ''
 
   try {
     const response = await helpApi.getArticles({ category: key }, { silent: true })
+    if (selectedCategory.value !== key) return
     categoryArticles.value = response.articles || []
+    await nextTick()
+    articleSection.value?.scrollIntoView({ block: 'start' })
   } catch (error) {
     console.error('Failed to load help category:', error)
     loadError.value = '分类文章加载失败，请稍后重试。'
@@ -387,7 +398,7 @@ async function loadInitialData() {
     if (categoriesResult.status === 'fulfilled' && categoriesResult.value.categories) {
       categories.value = categories.value.map(cat => ({
         ...cat,
-        count: categoriesResult.value.categories[cat.key] || 0
+        count: categoriesResult.value.counts?.[cat.key] ?? categoriesResult.value.categories[cat.key] ?? 0
       }))
     }
 

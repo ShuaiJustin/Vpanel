@@ -250,6 +250,7 @@
             代理在线设备 (IP)
           </h3>
           <div class="sessions-section">
+            <p class="form-tip">按来源 IP 汇总连接。代理编号可由多台设备共用，无法据此识别设备名。请核对 IP、地区和最后活动时间，踢出会影响该 IP 下的连接。</p>
             <div class="session-summary">
               <span>当前在线设备 {{ sessionDevices.length }} 台</span>
               <span v-if="sessionMaxDevices > 0">上限 {{ sessionMaxDevices }} 台</span>
@@ -317,6 +318,7 @@
           class="settings-card"
         >
           <el-form
+            class="notification-form"
             :label-width="notificationLabelWidth"
             :label-position="formLabelPosition"
           >
@@ -366,7 +368,9 @@
                 </el-button>
               </div>
               <div class="form-tip">
-                先在 Telegram 中与机器人开始对话，再填写 Chat ID 完成绑定。
+                <a v-if="botName" :href="'https://t.me/' + botName" target="_blank" rel="noopener noreferrer">打开 @{{ botName }}</a>
+                <span v-else>请向管理员确认本站机器人用户名或链接。</span>
+                在 Telegram 中打开该机器人并发送 /start。私聊 Chat ID 是你的数字用户 ID，可通过 Telegram Desktop 导出个人资料（JSON），在 personal_information 中查看 user_id。请勿上传导出文件。
               </div>
             </el-form-item>
 
@@ -616,6 +620,10 @@ const unbindingTelegram = ref(false)
 // 数据
 const emailVerified = computed(() => Boolean(userStore.user?.email_verified ?? userStore.user?.emailVerified))
 const twoFactorEnabled = computed(() => userStore.twoFactorEnabled)
+const botName = computed(() => {
+  const name = String(userStore.user?.telegram_bot_username || '').trim().replace(/^@/, '')
+  return /^[a-zA-Z0-9_]{2,29}bot$/i.test(name) ? name : ''
+})
 const telegramBound = computed(() => Boolean(userStore.user?.telegram_bound ?? userStore.user?.telegram_id ?? userStore.user?.telegramId))
 const telegramChatId = computed(() => userStore.user?.telegram_id || '')
 const showForcedPasswordAlert = computed(() => {
@@ -799,7 +807,7 @@ const normalizeSessionDevice = (device, currentIP = '') => ({
   ...device,
   ip: device.ip || '-',
   isCurrent: Boolean(device.is_current ?? device.isCurrent ?? (currentIP && device.ip === currentIP)),
-  userAgent: device.user_agent || device.userAgent || '',
+  userAgent: (device.user_agent || device.userAgent || '').replace(/^Proxy #(\d+) connection$/i, '代理连接 #$1'),
   lastActivity: formatSessionDateTime(device.last_active || device.lastActivity),
   locationText: buildSessionLocationText(device),
   kicking: false
@@ -825,7 +833,7 @@ const loadSessions = async () => {
 const kickSession = async (device) => {
   try {
     await ElMessageBox.confirm(
-      `确定要踢出设备 ${device.ip} 吗？`,
+      `确定要断开来源 IP ${device.ip} 下的连接吗？`,
       '踢出设备',
       {
         confirmButtonText: '确定',
@@ -1333,4 +1341,13 @@ onMounted(async () => {
     width: 100%;
   }
 }
+
+.notification-form :deep(.el-form-item__content) { gap: 10px 14px; }
+.notification-form .form-tip { margin: 0; line-height: 1.65; overflow-wrap: anywhere; }
+.telegram-bind-row { display: flex; gap: 12px; flex-wrap: wrap; width: 100%; }
+.telegram-bind-row .el-input { flex: 1 1 190px; }
+@media (max-width: 480px) {
+  .telegram-bind-row .el-button { width: 100%; min-height: 44px; }
+}
+
 </style>

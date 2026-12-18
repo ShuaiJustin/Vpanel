@@ -37,7 +37,8 @@
       style="margin-bottom: 20px"
     />
     
-    <el-card class="box-card">
+    <el-skeleton v-if="!statusReady && !apiError" :rows="6" animated />
+    <el-card v-show="statusReady" class="box-card">
       <div
         class="monitor-stats-grid"
         :style="{ gap: `${gridGutter}px` }"
@@ -49,7 +50,7 @@
                 CPU 使用率
               </div>
             </template>
-            <div class="stats-value">
+            <div v-if="cpuInfo && cpuUsage != null" class="stats-value">
               <el-progress
                 type="dashboard"
                 :width="progressWidth"
@@ -61,6 +62,7 @@
                 <p>型号: {{ cpuInfo.model }}</p>
               </div>
             </div>
+            <p v-else>暂无数据</p>
           </el-card>
         </div>
         <div class="monitor-stats-item">
@@ -70,7 +72,7 @@
                 内存使用率
               </div>
             </template>
-            <div class="stats-value">
+            <div v-if="memoryInfo && memoryUsage != null" class="stats-value">
               <el-progress
                 type="dashboard"
                 :width="progressWidth"
@@ -82,6 +84,7 @@
                 <p>总计: {{ formatBytes(memoryInfo.total) }}</p>
               </div>
             </div>
+            <p v-else>暂无数据</p>
           </el-card>
         </div>
         <div class="monitor-stats-item">
@@ -91,7 +94,7 @@
                 磁盘使用率
               </div>
             </template>
-            <div class="stats-value">
+            <div v-if="diskInfo && diskUsage != null" class="stats-value">
               <el-progress
                 type="dashboard"
                 :width="progressWidth"
@@ -103,6 +106,7 @@
                 <p>总计: {{ formatBytes(diskInfo.total) }}</p>
               </div>
             </div>
+            <p v-else>暂无数据</p>
           </el-card>
         </div>
       </div>
@@ -142,7 +146,7 @@
         </el-col>
       </el-row>
       
-      <el-card class="system-info">
+      <el-card v-if="systemInfo" class="system-info">
         <template #header>
           <div class="card-header">
             <span>系统信息</span>
@@ -165,7 +169,7 @@
             {{ systemInfo.uptime }}
           </el-descriptions-item>
           <el-descriptions-item label="负载均衡">
-            {{ systemInfo.load ? systemInfo.load.join(' / ') : '0 / 0 / 0' }}
+            {{ systemInfo.load?.join(' / ') || '暂无数据' }}
           </el-descriptions-item>
           <el-descriptions-item label="IP 地址">
             {{ systemInfo.ipAddress }}
@@ -185,7 +189,15 @@
             />
           </div>
         </template>
-        <div class="process-table-wrap">
+        <div v-if="isMobile" class="admin-mobile-list">
+          <article v-for="row in filteredProcesses" :key="row.pid" class="admin-mobile-record">
+            <strong>{{ row.name }} · PID {{ row.pid }}</strong>
+            <span>{{ row.user }} · {{ row.state }}</span>
+            <span>CPU {{ row.cpu }}% · 内存 {{ row.memory }}%（{{ formatBytes(row.memoryUsed) }}）</span>
+          </article>
+          <el-empty v-if="!filteredProcesses.length" description="暂无匹配进程" />
+        </div>
+        <div v-else class="process-table-wrap">
           <el-table
             v-loading="loading"
             :data="filteredProcesses"
@@ -268,25 +280,19 @@ let resourceChart = null
 let diskChart = null
 
 // 数据状态
+const statusReady = ref(false)
 const loading = ref(false)
 const refreshing = ref(false)
 const apiError = ref(false)
 const repairingRuntime = ref(false)
 const processSearch = ref('')
-const cpuUsage = ref(0)
-const memoryUsage = ref(0)
-const diskUsage = ref(0)
-const cpuInfo = ref({ cores: 0, model: 'Unknown' })
-const memoryInfo = ref({ used: 0, total: 1 })
-const diskInfo = ref({ used: 0, total: 1 })
-const systemInfo = ref({
-  os: 'Unknown',
-  kernel: 'Unknown',
-  hostname: 'Unknown',
-  uptime: '0 days, 0 hours, 0 minutes',
-  load: [0, 0, 0],
-  ipAddress: '0.0.0.0'
-})
+const cpuUsage = ref(null)
+const memoryUsage = ref(null)
+const diskUsage = ref(null)
+const cpuInfo = ref(null)
+const memoryInfo = ref(null)
+const diskInfo = ref(null)
+const systemInfo = ref(null)
 const processes = ref([])
 const telemetryHistory = ref([])
 const gridGutter = computed(() => (isMobile.value ? 12 : 20))
@@ -566,38 +572,26 @@ const refreshData = async ({ silent = false } = {}) => {
       throw new Error('API返回数据格式不正确')
     }
 
-    // 更新系统信息
-    if (data.systemInfo) {
-      systemInfo.value = data.systemInfo
-
-      if (!systemInfo.value.load || systemInfo.value.load === null) {
-        systemInfo.value.load = [0, 0, 0]
-      }
-    }
+    systemInfo.value = data.systemInfo ?? null
 
     // 更新CPU信息
-    if (data.cpuInfo) {
-      cpuInfo.value = data.cpuInfo
-      cpuUsage.value = normalizePercentage(data.cpuUsage)
-    }
+    cpuInfo.value = data.cpuInfo ?? null
+    cpuUsage.value = cpuInfo.value && data.cpuUsage != null ? normalizePercentage(data.cpuUsage) : null
 
     // 更新内存信息
-    if (data.memoryInfo) {
-      memoryInfo.value = data.memoryInfo
-      memoryUsage.value = normalizePercentage(data.memoryUsage)
-    }
+    memoryInfo.value = data.memoryInfo ?? null
+    memoryUsage.value = memoryInfo.value && data.memoryUsage != null ? normalizePercentage(data.memoryUsage) : null
 
     // 更新磁盘信息
-    if (data.diskInfo) {
-      diskInfo.value = data.diskInfo
-      diskUsage.value = normalizePercentage(data.diskUsage)
-    }
+    diskInfo.value = data.diskInfo ?? null
+    diskUsage.value = diskInfo.value && data.diskUsage != null ? normalizePercentage(data.diskUsage) : null
 
     // 更新进程列表
     if (data.processes) {
       processes.value = data.processes
     }
 
+    statusReady.value = true
     recordTelemetrySample(cpuUsage.value, memoryUsage.value, diskUsage.value)
     apiError.value = false
   } catch (error) {
@@ -637,10 +631,11 @@ watch(isMobile, () => {
   })
 })
 
+watch(statusReady, ready => {
+  if (ready) initCharts()
+}, { flush: 'post' })
+
 onMounted(() => {
-  // 初始化图表
-  initCharts()
-  
   // 加载初始数据
   refreshData({ silent: false })
   
@@ -670,6 +665,11 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+@media (max-width: 768px) {
+  .system-info :deep(.el-descriptions__label) { width: 6.5em; white-space: nowrap; }
+  .system-info :deep(.el-descriptions__content) { overflow-wrap: anywhere; word-break: break-word; }
+  .system-info :deep(.el-descriptions__table) { table-layout: fixed; }
+}
 .system-monitor {
   padding: 20px;
   z-index: 1;

@@ -376,7 +376,7 @@
       </header>
       
       <!-- 内容区域 -->
-      <main class="content">
+      <main ref="mainContent" class="content">
         <router-view />
       </main>
     </div>
@@ -411,6 +411,10 @@ import '@/styles/admin-ui.css'
 
 const router = useRouter()
 const route = useRoute()
+const mainContent = ref(null)
+watch(() => route.path, () => {
+  if (mainContent.value) mainContent.value.scrollTop = 0
+}, { flush: 'post' })
 const userStore = useUserStore()
 const { isDark, toggleDarkMode } = useTheme()
 const { viewportWidth } = useViewport()

@@ -390,7 +390,7 @@
         v-model:current-page="currentPage"
         v-model:page-size="pageSize"
         :page-sizes="[10, 20, 50, 100]"
-        layout="total, sizes, prev, pager, next, jumper"
+        :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next, jumper'"
         :total="displayCertificateTotal"
         @size-change="handleSizeChange"
         @current-change="handleCurrentChange"
@@ -427,6 +427,7 @@
       </el-alert>
 
       <el-form
+        :label-position="isMobile ? 'top' : 'right'"
         ref="applyFormRef"
         :model="applyForm"
         :rules="applyRules"
@@ -932,6 +933,7 @@
       width="50%"
     >
       <el-form
+        :label-position="isMobile ? 'top' : 'right'"
         ref="uploadFormRef"
         :model="uploadForm"
         :rules="uploadRules"
@@ -1066,7 +1068,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { MoreFilled, Search } from '@element-plus/icons-vue'
 import { certificatesApi, nodesApi } from '@/api'
 import { extractErrorMessage } from '@/utils/entitlement'
+import { useViewport } from '@/composables/useViewport'
 
+const { isMobile } = useViewport()
 const router = useRouter()
 
 // 证书列表

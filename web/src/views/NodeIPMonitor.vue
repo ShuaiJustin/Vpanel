@@ -66,8 +66,9 @@
         :title="errorMessage"
       />
 
+      <el-skeleton v-if="selectedNodeId && !status && statusLoading" :rows="4" animated />
       <div
-        v-if="selectedNodeId"
+        v-if="selectedNodeId && status"
         v-loading="statusLoading"
         class="status-grid"
       >
@@ -117,6 +118,7 @@
         shadow="never"
         class="ipmon-card"
       >
+        <p class="mobile-scroll-hint">左右滑动标签栏或点两侧箭头查看更多统计</p>
         <el-tabs
           v-model="activeTab"
           @tab-change="handleTabChange"
@@ -1182,6 +1184,7 @@ const refreshAll = async () => {
 }
 
 const handleNodeChange = async () => {
+  status.value = null
   liveReport.value = null
   dayReport.value = null
   monthReport.value = null

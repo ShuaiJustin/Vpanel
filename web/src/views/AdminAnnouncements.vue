@@ -15,12 +15,14 @@
 
     <div class="admin-page-body">
       <el-card shadow="never">
-        <div class="toolbar-row">
+        <div class="toolbar-row content-filters">
           <div class="toolbar-filters">
-            <el-select v-model="filterCategory" placeholder="全部分类" clearable @change="applyFilter">
+            <span>分类</span>
+            <el-select aria-label="分类" v-model="filterCategory" placeholder="全部分类" clearable @change="applyFilter">
               <el-option v-for="(label, value) in categoryLabels" :key="value" :label="label" :value="value" />
             </el-select>
-            <el-select v-model="filterPublished" placeholder="发布状态" clearable @change="applyFilter">
+            <span>发布状态</span>
+            <el-select aria-label="发布状态" v-model="filterPublished" placeholder="发布状态" clearable @change="applyFilter">
               <el-option label="已发布" value="true" />
               <el-option label="草稿" value="false" />
             </el-select>

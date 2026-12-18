@@ -699,20 +699,20 @@ onUnmounted(() => {
   padding: 10px;
   border: 1px solid var(--color-border-light, #ebeef5);
   border-radius: 8px;
-  background: var(--color-bg-soft, #f8fafc);
-  color: var(--color-text-secondary);
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
   font-size: 12px;
 }
 
 .mobile-traffic-item strong {
   min-width: 0;
   overflow-wrap: anywhere;
-  color: var(--color-text-primary);
+  color: var(--el-text-color-primary);
   font-size: 14px;
 }
 
 .mobile-traffic-label {
-  color: var(--color-text-secondary);
+  color: var(--el-text-color-regular);
 }
 
 @media (max-width: 768px) {

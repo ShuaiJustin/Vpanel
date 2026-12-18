@@ -3,6 +3,7 @@ package handlers
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -83,7 +84,7 @@ func (h *PortalHelpHandler) GetArticle(c *gin.Context) {
 	}
 
 	article, err := h.helpService.GetArticle(c.Request.Context(), slug)
-	if err != nil {
+	if err != nil || article == nil || !article.IsPublished {
 		c.JSON(http.StatusNotFound, gin.H{"error": "文章不存在"})
 		return
 	}
@@ -160,13 +161,23 @@ func (h *PortalHelpHandler) MarkHelpful(c *gin.Context) {
 		return
 	}
 
-	// Get article by slug first to get ID
-	article, err := h.helpService.GetArticle(c.Request.Context(), slug)
-	if err != nil {
+	var vote struct {
+		Helpful *bool `json:"helpful"`
+	}
+	if c.Request.ContentLength != 0 && (c.ShouldBindJSON(&vote) != nil || vote.Helpful == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择是否有帮助"})
+		return
+	}
+	article, err := h.helpService.LookupArticle(c.Request.Context(), slug)
+	if err != nil || article == nil || !article.IsPublished {
 		c.JSON(http.StatusNotFound, gin.H{"error": "文章不存在"})
 		return
 	}
 
+	if vote.Helpful != nil && !*vote.Helpful {
+		c.JSON(http.StatusOK, gin.H{"message": "感谢您的反馈"})
+		return
+	}
 	if err := h.helpService.MarkHelpful(c.Request.Context(), article.ID); err != nil {
 		h.logger.Error("failed to mark article as helpful", logger.F("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "操作失败"})
@@ -178,14 +189,19 @@ func (h *PortalHelpHandler) MarkHelpful(c *gin.Context) {
 
 // GetCategories returns all article categories.
 func (h *PortalHelpHandler) GetCategories(c *gin.Context) {
-	categories, err := h.helpService.GetCategories(c.Request.Context())
+	counts, err := h.helpService.CategoryCounts(c.Request.Context())
 	if err != nil {
 		h.logger.Error("failed to get categories", logger.F("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取分类失败"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	categories := make([]string, 0, len(counts))
+	for key := range counts {
+		categories = append(categories, key)
+	}
+	sort.Strings(categories)
+	c.JSON(http.StatusOK, gin.H{"counts": counts,
 		"categories": categories,
 	})
 }

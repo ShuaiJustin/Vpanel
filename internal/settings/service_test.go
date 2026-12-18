@@ -542,3 +542,26 @@ func TestSettingsService_CacheInvalidation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Updated Panel", settings3.SiteName)
 }
+
+func TestTelegramTokenRetainedWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(newMockSettingsRepository())
+	cfg, err := service.GetSystemSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TelegramBotToken = "private-test-value"
+	cfg.TelegramBotUsername = "PreviewBot"
+	if err = service.UpdateSystemSettings(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TelegramBotToken = ""
+	cfg.TelegramChatID = "-100123"
+	if err = service.UpdateSystemSettings(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := service.GetSystemSettings(ctx)
+	if err != nil || !saved.TelegramBotTokenConfigured || saved.TelegramBotToken != "private-test-value" || saved.TelegramBotUsername != "PreviewBot" || saved.TelegramChatID != "-100123" {
+		t.Fatal("telegram settings did not persist", err)
+	}
+}

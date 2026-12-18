@@ -52,7 +52,23 @@
         </div>
       </template>
 
-      <div class="table-shell">
+      <div v-if="isMobile" v-loading="loading" class="admin-mobile-list">
+        <article v-for="row in roles" :key="row.id" class="admin-mobile-record">
+          <strong>{{ row.name }} · #{{ row.id }}</strong>
+          <span>{{ row.is_system ? '系统角色' : '自定义' }} · {{ row.user_count }} 位用户</span>
+          <span>{{ row.description }}</span>
+          <details>
+            <summary>权限（{{ row.permissions?.length || 0 }}）</summary>
+            {{ row.permissions?.map(getPermissionName).join('、') }}
+          </details>
+          <div class="operation-btns">
+            <el-button :disabled="row.is_system || !canManageRoles" @click="editRole(row)">编辑</el-button>
+            <el-button type="danger" plain :disabled="row.is_system || !canManageRoles" @click="deleteRole(row)">删除</el-button>
+          </div>
+        </article>
+        <el-empty v-if="!loading && !roles.length" description="暂无记录" />
+      </div>
+      <div v-else class="table-shell">
         <el-table
           v-loading="loading"
           :data="roles"

@@ -776,7 +776,7 @@ const tutorials = {
         <li>根据您的系统选择对应的安装包：
           <ul>
             <li>Windows: <code>Clash.Verge_xxx_x64-setup.exe</code></li>
-            <li>macOS: <code>Clash.Verge_xxx_x64.dmg</code></li>
+            <li>macOS：在苹果菜单的“关于本机”查看芯片。Apple Silicon（M 系列）请选择 <code>aarch64</code> 或 <code>arm64</code> 的 .dmg，Intel 请选择 <code>x64</code> 的 .dmg。</li>
             <li>Linux: <code>clash-verge_xxx_amd64.deb</code> 或 <code>.AppImage</code></li>
           </ul>
         </li>

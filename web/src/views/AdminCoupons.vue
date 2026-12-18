@@ -197,6 +197,7 @@
         ref="formRef"
         :model="form"
         :rules="rules"
+        :label-position="isMobile ? 'top' : 'right'"
         :label-width="isMobile ? '90px' : '100px'"
       >
         <el-form-item
@@ -287,7 +288,19 @@
           label="有效期"
           prop="dateRange"
         >
+          <div v-if="isMobile" class="mobile-dates">
+            <label v-for="(label, i) in ['开始时间', '结束时间']" :key="label">
+              {{ label }}
+              <input
+                type="datetime-local"
+                step="1"
+                :value="formatDateTime(form.dateRange?.[i])?.replace(' ', 'T') || ''"
+                @input="setCouponDate(i, $event.target.value)"
+              >
+            </label>
+          </div>
           <el-date-picker
+            v-else
             v-model="form.dateRange"
             type="datetimerange"
             start-placeholder="开始时间"
@@ -353,7 +366,15 @@ const rules = {
   name: [{ required: true, message: '请输入优惠券名称', trigger: 'blur' }],
   type: [{ required: true, message: '请选择类型', trigger: 'change' }],
   value: [{ required: true, message: '请输入优惠值', trigger: 'blur' }],
-  dateRange: [{ required: true, message: '请选择有效期', trigger: 'change' }]
+  dateRange: [{
+    required: true,
+    validator: (_, range, done) => {
+      if (!range?.[0] || !range[1] || range.some(date => !Number.isFinite(+date))) return done(new Error('请选择完整有效期'))
+      if (range[1] <= range[0]) return done(new Error('结束时间必须晚于开始时间'))
+      done()
+    },
+    trigger: 'change'
+  }]
 }
 
 const validCouponCount = computed(() => coupons.value.filter((coupon) => getStatusLabel(coupon) === '有效').length)
@@ -477,6 +498,13 @@ const editCoupon = async (coupon) => {
   })
   dialogVisible.value = true
   await clearFormValidation()
+}
+
+const setCouponDate = (index, value) => {
+  const range = [...(form.dateRange || [null, null])]
+  range[index] = value ? new Date(value) : null
+  form.dateRange = range
+  formRef.value?.validateField('dateRange').catch(() => {})
 }
 
 const submitForm = async () => {

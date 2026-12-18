@@ -15,7 +15,7 @@ function mountPage() {
     global: {
       directives: { loading: () => {} },
       stubs: {
-        ElIcon: true,
+        ElEmpty: true, ElIcon: true,
         ElSwitch: true,
         ElTag: true,
         ElTable: true,

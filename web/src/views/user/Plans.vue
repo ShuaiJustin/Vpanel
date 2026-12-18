@@ -56,10 +56,10 @@
         <!-- 套餐名称 -->
         <div class="plan-header">
           <h3 class="plan-name">
-            {{ plan.name }}
+            {{ displayPlanName(plan.name) }}
           </h3>
           <p class="plan-description">
-            {{ plan.description }}
+            {{ displayPlanDescription(plan) }}
           </p>
         </div>
 
@@ -112,6 +112,7 @@
 </template>
 
 <script setup>
+import { displayPlanName, displayPlanDescription } from '@/utils/planDisplay'
 import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { Star, Check } from '@element-plus/icons-vue'
@@ -124,7 +125,7 @@ const loading = computed(() => planStore.loading)
 const sortedPlans = computed(() => planStore.sortedPlans)
 
 // 方法
-const formatPrice = (price) => (price / 100).toFixed(2)
+const formatPrice = (price) => Number.isFinite(Number(price)) ? (price / 100).toFixed(2) : '—'
 
 const formatPlanPrice = (plan) => formatPrice(plan.price)
 

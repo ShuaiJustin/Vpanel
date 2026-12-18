@@ -7,7 +7,8 @@
     <div class="admin-page-body">
       <el-card shadow="never">
         <div class="ticket-toolbar">
-          <el-select v-model="status" aria-label="工单状态" @change="applyFilter">
+          <span>工单状态</span>
+          <el-select placeholder="全部状态" v-model="status" aria-label="工单状态" @change="applyFilter">
             <el-option label="全部状态" value="" />
             <el-option
               v-for="(item, value) in ticketStatuses"
@@ -215,6 +216,7 @@ onMounted(loadTickets)
 }
 
 .ticket-toolbar {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -222,7 +224,8 @@ onMounted(loadTickets)
 }
 
 .ticket-toolbar .el-select {
-  width: 180px;
+  flex: 1 1 110px;
+  max-width: 180px;
 }
 
 .ticket-subject-button {

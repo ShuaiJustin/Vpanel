@@ -50,7 +50,9 @@
               </div>
             </div>
 
-            <div class="runtime-summary-grid">
+            <el-skeleton v-if="generalState === 'loading'" :rows="4" animated />
+            <el-alert v-else-if="generalState === 'error'" type="error" title="运行状态加载失败，请刷新重试" :closable="false" />
+            <div v-else class="runtime-summary-grid">
               <div class="runtime-summary-item">
                 <span class="runtime-summary-label">对外访问地址</span>
                 <strong class="runtime-summary-value">{{ runtimePublicUrlLabel }}</strong>
@@ -878,15 +880,24 @@
           </el-form-item>
 
           <el-divider content-position="left">
-            Telegram 运维告警（可选）
+            Telegram 机器人与运维告警（可选）
           </el-divider>
 
+          <el-form-item label="机器人用户名">
+            <el-input v-model="emailForm.telegramBotUsername" placeholder="@example_bot" />
+            <div class="form-tips">
+              在 <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a> 用 /newbot 创建机器人。填写用户名后，用户可从通知设置打开机器人并发送 /start。
+              <a v-if="/^@?[a-z0-9_]{2,29}bot$/i.test(emailForm.telegramBotUsername.trim())"
+                 :href="'https://t.me/' + emailForm.telegramBotUsername.trim().replace(/^@/, '')"
+                 target="_blank" rel="noopener noreferrer">检查机器人链接</a>
+            </div>
+          </el-form-item>
           <el-form-item label="Bot Token">
             <el-input
               v-model="emailForm.telegramBotToken"
               type="password"
               show-password
-              placeholder="由 @BotFather 创建的机器人 Token"
+              :placeholder="emailForm.telegramBotTokenConfigured ? '已配置，留空保留原令牌' : '填写 @BotFather 提供的令牌'"
             />
           </el-form-item>
           <el-form-item label="Chat ID">
@@ -895,7 +906,7 @@
               placeholder="接收告警的个人或群组 Chat ID，例如 -1001234567890"
             />
             <div class="form-tips">
-              同时填写 Bot Token 与 Chat ID 后，节点上下线、流量超限、证书过期与异常 IP 告警将自动推送到 Telegram
+              运维告警专用，可留空。个人接收请先发送 /start，群组接收请先邀请机器人并允许发言。清空此项停止运维推送，不影响个人绑定。
             </div>
           </el-form-item>
 
@@ -1599,6 +1610,8 @@ const emailForm = reactive({
   password: '',
   passwordConfigured: false,
   testTo: '',
+  telegramBotUsername: '',
+  telegramBotTokenConfigured: false,
   telegramBotToken: '',
   telegramChatId: ''
 })
@@ -1795,6 +1808,7 @@ const applyTunnelSettings = (settings) => {
   cloudflareDnsForm.accountId = settings?.cloudflare_account_id || cfDns.account_id || ''
 }
 
+const generalState = ref('loading')
 const loadGeneralSettings = async () => {
   const response = await api.get('/settings')
   const settings = response?.data || {}
@@ -1914,7 +1928,10 @@ onMounted(async () => {
   adminForm.username = userStore.user?.username || userStore.username || 'admin'
   try {
     await Promise.allSettled([
-      loadGeneralSettings(),
+      loadGeneralSettings().then(
+        () => { generalState.value = 'ready' },
+        () => { generalState.value = 'error' }
+      ),
       loadProtocolSettings(),
       fetchCertList()
     ]);
@@ -2400,7 +2417,9 @@ const applyEmailSettings = (settings) => {
   emailForm.alertEmail = settings?.smtp_alert_email || ''
   emailForm.password = ''
   emailForm.passwordConfigured = settings?.smtp_password_configured ?? false
-  emailForm.telegramBotToken = settings?.telegram_bot_token || ''
+  emailForm.telegramBotToken = ''
+  emailForm.telegramBotTokenConfigured = Boolean(settings?.telegram_bot_token_configured)
+  emailForm.telegramBotUsername = settings?.telegram_bot_username || ''
   emailForm.telegramChatId = settings?.telegram_chat_id || ''
 }
 
@@ -2428,10 +2447,16 @@ const saveEmailSettings = async () => {
     return
   }
   const hasTgToken = Boolean(emailForm.telegramBotToken.trim())
-  const hasTgChat = Boolean(emailForm.telegramChatId.trim())
-  if (hasTgToken !== hasTgChat) {
-    ElMessage.warning('Telegram Bot Token 和 Chat ID 需要同时填写，或同时留空')
-    return
+  const username = emailForm.telegramBotUsername.trim().replace(/^@/, '')
+  const chat = emailForm.telegramChatId.trim()
+  if (username && !/^[a-z0-9_]{2,29}bot$/i.test(username)) {
+    return ElMessage.warning('机器人用户名应为 5 至 32 位字母、数字或下划线，以 bot 结尾')
+  }
+  if (chat && !/^-?[0-9]+$/.test(chat)) {
+    return ElMessage.warning('请填写数字 Chat ID，群组 ID 可带负号')
+  }
+  if ((username || chat) && !hasTgToken && !emailForm.telegramBotTokenConfigured) {
+    return ElMessage.warning('请先填写 Bot Token')
   }
   emailForm.saving = true
   try {
@@ -2441,7 +2466,8 @@ const saveEmailSettings = async () => {
       smtp_user: emailForm.user.trim(),
       smtp_from: emailForm.from.trim(),
       smtp_alert_email: emailForm.alertEmail.trim(),
-      telegram_bot_token: emailForm.telegramBotToken.trim(),
+      telegram_bot_username: username,
+      ...(hasTgToken ? { telegram_bot_token: emailForm.telegramBotToken.trim() } : {}),
       telegram_chat_id: emailForm.telegramChatId.trim()
     }
 
@@ -2453,7 +2479,6 @@ const saveEmailSettings = async () => {
     applyEmailSettings(response?.data || {})
     ElMessage.success('通知配置保存成功，已立即生效')
   } catch (error) {
-    console.error('Failed to save email settings:', error)
     ElMessage.error(extractErrorMessage(error) || '保存通知配置失败')
   } finally {
     emailForm.saving = false

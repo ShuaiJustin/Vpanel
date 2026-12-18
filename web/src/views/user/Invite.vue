@@ -15,7 +15,10 @@
       shadow="never"
       class="invite-card"
     >
-      <div class="invite-content">
+      <el-skeleton v-if="registration === 'loading'" :rows="2" animated />
+      <el-alert v-else-if="registration !== 'open'" :closable="false"
+        :title="registration === 'closed' ? '邮箱注册已关闭，暂不提供邀请链接和二维码。' : '无法确认注册状态，请稍后重试。'" />
+      <div v-else class="invite-content">
         <div class="invite-code-section">
           <div class="invite-label">
             我的邀请码
@@ -132,7 +135,11 @@
         show-icon
       >
         <template #title>
-          佣金将在订单完成后7天自动确认并转入您的余额
+          受邀好友首次通过外部支付完成实付金额大于 0 的订单，计为一次有效转化。余额支付和免费订单不计。
+          <template v-if="policy?.enabled">
+            按外部实付金额的 {{ Number((policy.rate * 100).toFixed(2)) }}% 计佣，待确认期 {{ policy.delay_days }} 天，确认后计入余额。
+          </template>
+          <template v-else>{{ policy ? '当前未开启佣金奖励。' : '佣金规则暂不可用，请咨询管理员。' }}</template>
         </template>
       </el-alert>
       <div class="earnings-actions">
@@ -156,7 +163,7 @@
       </template>
 
       <el-table
-        :data="referrals"
+        v-if="referrals.length" :data="referrals"
         style="width: 100%"
       >
         <el-table-column
@@ -224,7 +231,7 @@
       </template>
 
       <el-table
-        :data="commissions"
+        v-if="commissions.length" :data="commissions"
         style="width: 100%"
       >
         <el-table-column
@@ -310,6 +317,8 @@ import QRCode from 'qrcode'
 import { copyText } from '@/utils/clipboard'
 import { extractErrorMessage } from '@/utils/entitlement'
 
+import { getOAuthProviders } from '@/api/modules/portal/auth'
+const registration = ref('loading')
 const router = useRouter()
 const inviteStore = useInviteStore()
 
@@ -317,6 +326,7 @@ const inviteStore = useInviteStore()
 const qrcodeCanvas = ref(null)
 
 // 计算属性
+const policy = computed(() => inviteStore.commissionPolicy)
 const code = computed(() => inviteStore.code)
 const inviteLink = computed(() => inviteStore.inviteLink)
 const totalInvites = computed(() => inviteStore.totalInvites)
@@ -413,6 +423,8 @@ const handleCommissionPageChange = async (page) => {
 
 onMounted(async () => {
   try {
+    const providers = await getOAuthProviders().catch(() => null)
+    registration.value = providers == null ? 'error' : providers.registration_open === true ? 'open' : 'closed'
     await inviteStore.fetchAll()
     await inviteStore.fetchReferrals()
     await inviteStore.fetchCommissions()

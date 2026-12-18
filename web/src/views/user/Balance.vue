@@ -16,7 +16,7 @@
       <div class="balance-info">
         <div class="balance-amount">
           <span class="label">可用余额</span>
-          <span class="amount">¥{{ formattedBalance }}</span>
+          <span class="amount">{{ balanceState === 'ready' ? '¥' + formattedBalance : balanceState === 'error' ? '暂不可用' : '加载中…' }}</span>
         </div>
         <div class="balance-actions">
           <el-button
@@ -86,7 +86,7 @@
               {{ getTypeInfo(tx.type).label }}
             </div>
             <div class="tx-desc">
-              {{ tx.description || '-' }}
+              {{ (tx.description || '-').replace(/^Balance payment for order /i, '余额支付订单 ') }}
             </div>
             <div class="tx-time">
               {{ tx.created_at }}
@@ -285,6 +285,7 @@ const rechargeForm = reactive({
 })
 
 const loading = computed(() => balanceStore.loading)
+const balanceState = ref('loading')
 const formattedBalance = computed(() => balanceStore.formattedBalance)
 const transactions = computed(() => balanceStore.transactions)
 const pagination = computed(() => balanceStore.pagination)
@@ -323,7 +324,10 @@ const formatAmount = (amount) => {
 const fetchData = async () => {
   try {
     await Promise.all([
-      balanceStore.fetchBalance(),
+      balanceStore.fetchBalance().then(
+        () => { balanceState.value = 'ready' },
+        error => { balanceState.value = 'error'; throw error }
+      ),
       balanceStore.fetchTransactions(typeFilter.value ? { type: typeFilter.value } : {})
     ])
   } catch (error) {
@@ -839,4 +843,8 @@ onUnmounted(() => {
     align-items: stretch;
   }
 }
+
+.card-header > span { flex-shrink: 0; white-space: nowrap; }
+.card-header :deep(.el-select) { width: 140px; max-width: 58%; }
+
 </style>

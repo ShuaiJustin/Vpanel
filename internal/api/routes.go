@@ -526,7 +526,7 @@ func (r *Router) Setup() {
 
 	// Create commercial handlers
 	planHandler := handlers.NewPlanHandler(planService, r.logger).WithAuditService(auditSvc)
-	orderHandler := handlers.NewOrderHandler(orderService, r.logger).WithRefundService(refundService).WithAuditService(auditSvc)
+	orderHandler := handlers.NewOrderHandler(orderService, r.logger).WithLedger(r.repos.DB()).WithRefundService(refundService).WithAuditService(auditSvc)
 	paymentHandler := handlers.NewPaymentHandlerWithRetry(paymentService, retryService, r.logger)
 	balanceHandler := handlers.NewBalanceHandler(balanceService, r.logger).WithPaymentService(paymentService).WithAuditService(auditSvc)
 	couponHandler := handlers.NewCouponHandler(couponService, r.logger)

@@ -41,7 +41,7 @@
               size="small"
               type="info"
             >
-              {{ article.category }}
+              {{ categoryLabels[article.category] || article.category }}
             </el-tag>
             <span class="view-count">
               <el-icon><View /></el-icon>
@@ -135,6 +135,7 @@
 </template>
 
 <script setup>
+import { categoryLabels } from '@/utils/helpCategories'
 import { computed, ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -197,7 +198,9 @@ async function loadArticle() {
   feedback.value = null
 
   try {
-    article.value = await helpApi.getArticle(slug)
+    const data = await helpApi.getArticle(slug)
+    const tags = Array.isArray(data.tags) ? data.tags : (data.tags || '').split(/[,，]/).map(tag => tag.trim()).filter(Boolean)
+    article.value = { ...data, tags }
 
     // 加载相关文章
     if (article.value.category) {

@@ -13,7 +13,8 @@
             </div>
           </div>
 
-          <div class="overview-strip">
+          <el-skeleton v-if="!ordersReady && loading" :rows="3" animated />
+          <div v-else-if="ordersReady" class="overview-strip">
             <div class="overview-card">
               <span class="overview-label">订单总数</span>
               <strong class="overview-value">{{ pagination.total }}</strong>
@@ -82,7 +83,20 @@
                 clearable
                 @keyup.enter="applyFilters"
               />
+              <div v-if="isMobile" class="mobile-dates">
+                <el-date-picker
+                  v-for="(label, i) in ['开始日期', '结束日期']"
+                  :key="label"
+                  type="date"
+                  :placeholder="label"
+                  :aria-label="label"
+                  value-format="YYYY-MM-DD"
+                  :model-value="filter.dateRange?.[i]"
+                  @update:model-value="setOrderDate(i, $event)"
+                />
+              </div>
               <el-date-picker
+                v-else
                 v-model="filter.dateRange"
                 class="toolbar-field toolbar-field--date"
                 type="daterange"
@@ -132,7 +146,31 @@
     </AdminStickyChrome>
     <div class="admin-page-body">
 
-    <div class="table-shell">
+    <div v-if="isMobile" v-loading="loading" class="admin-mobile-list">
+      <article v-for="row in orders" :key="row.id" class="admin-mobile-record">
+        <strong>{{ row.order_no }}</strong>
+        <span>{{ row.plan_name || '套餐 #' + row.plan_id }} · 用户 #{{ row.user_id }}</span>
+        <span>实付 ¥{{ formatPrice(row.pay_amount) }} · {{ getStatusLabel(row.status, row.payment_expired) }}</span>
+        <span>创建于 {{ row.created_at }}</span>
+        <details>
+          <summary>支付信息</summary>
+          <p>原价 ¥{{ formatPrice(row.original_amount) }} · 优惠 ¥{{ formatPrice(row.discount_amount) }}</p>
+          <p>余额抵扣 ¥{{ formatPrice(row.balance_used) }}</p>
+          <p>支付方式 {{ getMethodLabel(row.payment_method) || '-' }} · 流水号 {{ row.payment_no || '-' }}</p>
+          <p>支付时间 {{ row.paid_at || '-' }}</p>
+          <p v-if="row.expired_at">超时截止 {{ row.expired_at }}</p>
+        </details>
+        <div class="operation-btns">
+          <el-button @click="viewDetail(row)">详情</el-button>
+          <el-button v-if="getStatusAction(row)" @click="updateStatus(row, getStatusAction(row).status)">
+            {{ getStatusAction(row).label }}
+          </el-button>
+          <el-button v-if="canRefund(row)" type="danger" plain @click="openRefundDialog(row)">退款</el-button>
+        </div>
+      </article>
+      <el-empty v-if="!loading && !orders.length" :description="ordersReady ? '暂无记录' : '订单加载失败，请重试'" />
+    </div>
+    <div v-else class="table-shell">
       <el-table
         v-loading="loading"
         :data="orders"
@@ -414,7 +452,8 @@ import { extractErrorMessage } from '@/utils/entitlement'
 
 const { isMobile } = useViewport()
 
-const loading = ref(false)
+const loading = ref(true)
+const ordersReady = ref(false)
 const orders = ref([])
 const paymentMethods = ref(['alipay', 'wechat'])
 const currentOrder = ref(null)
@@ -510,6 +549,12 @@ const toAmountInCents = (amount) => {
   return Math.round(Number(amount) * 100)
 }
 
+const setOrderDate = (index, value) => {
+  const range = [...(filter.dateRange || [])]
+  range[index] = value
+  filter.dateRange = range
+}
+
 const buildParams = () => {
   const params = {
     page: pagination.page,
@@ -521,7 +566,7 @@ const buildParams = () => {
     max_amount: toAmountInCents(filter.maxAmount)
   }
 
-  if (filter.dateRange?.length === 2) {
+  if (filter.dateRange?.[0] && filter.dateRange?.[1]) {
     params.start_date = `${filter.dateRange[0]} 00:00:00`
     params.end_date = `${filter.dateRange[1]} 23:59:59`
   }
@@ -530,11 +575,17 @@ const buildParams = () => {
 }
 
 const fetchOrders = async () => {
+  const [start, end] = filter.dateRange || []
+  if (Boolean(start) !== Boolean(end) || (start && start > end)) {
+    ElMessage.warning('请选择完整日期范围，结束日期不能早于开始日期')
+    return
+  }
   loading.value = true
   try {
     const res = await ordersApi.admin.list(buildParams())
     orders.value = res.orders || []
     pagination.total = res.total || 0
+    ordersReady.value = true
   } catch (error) {
     ElMessage.error(extractErrorMessage(error) || '获取订单列表失败')
   } finally {

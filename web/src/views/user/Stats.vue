@@ -352,6 +352,13 @@ let trafficChartInstance = null
 let protocolChartInstance = null
 
 // 状态
+import { useTheme } from '@/composables/useTheme'
+const { isDark } = useTheme()
+const legendColor = computed(() => isDark.value ? '#e2e8f0' : '#334155')
+watch(legendColor, () => {
+  renderTrafficChart()
+  renderProtocolChart()
+}, { flush: 'post' })
 const loading = ref(false)
 const exporting = ref(false)
 const presetTimeRange = ref('week')
@@ -469,6 +476,7 @@ async function loadStats(options = {}) {
     chartData.value = data?.chart_data || { labels: [], upload: [], download: [] }
     statsUpdatedAt.value = new Date()
 
+    loading.value = false
     await nextTick()
     renderTrafficChart()
     renderProtocolChart()
@@ -506,7 +514,7 @@ function renderTrafficChart() {
         return lines.join('<br/>')
       }
     },
-    legend: { top: 0 },
+    legend: { top: 0, textStyle: { color: legendColor.value } },
     grid: { left: 16, right: 16, top: 36, bottom: 16, containLabel: true },
     xAxis: {
       type: 'category',
@@ -561,6 +569,7 @@ function renderProtocolChart() {
       formatter: (p) => `${p.name}: ${formatTraffic(p.value)} (${p.percent}%)`
     },
     legend: {
+      textStyle: { color: legendColor.value },
       orient: 'vertical',
       right: 8,
       top: 'middle'

@@ -686,6 +686,12 @@ func (h *PortalAuthHandler) GetProfile(c *gin.Context) {
 		entitlementType = "trial"
 	}
 
+	botName := os.Getenv("VPANEL_PUBLIC_TELEGRAM_BOT_USERNAME")
+	if h.settingsService != nil {
+		if name, err := h.settingsService.Get(c.Request.Context(), "telegram_bot_username"); err == nil && name != "" {
+			botName = name
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"id":                      user.ID,
 		"username":                user.Username,
@@ -707,6 +713,7 @@ func (h *PortalAuthHandler) GetProfile(c *gin.Context) {
 		"language":                user.Language,
 		"telegram_id":             user.TelegramID,
 		"telegram_bound":          strings.TrimSpace(user.TelegramID) != "",
+		"telegram_bot_username":   botName,
 		"force_password_change":   user.ForcePasswordChange,
 		"traffic_limit":           effectiveTrafficLimit,
 		"traffic_used":            effectiveTrafficUsed,

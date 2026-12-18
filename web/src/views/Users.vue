@@ -88,7 +88,7 @@
     </AdminStickyChrome>
     <div class="admin-page-body">
 
-    <div class="users-table-wrap table-shell">
+    <div class="users-table-wrap table-shell identity-table">
       <el-table
         v-loading="loading"
         :data="paginatedUsers"
@@ -172,7 +172,8 @@
           fixed="right"
         >
           <template #default="{ row }">
-            <div class="operation-btns">
+            <strong v-if="isMobile" class="mobile-action-identity">{{ row.username }} · #{{ row.id }}</strong>
+              <div class="operation-btns">
               <el-button
                 size="small"
                 class="row-action row-action--primary"

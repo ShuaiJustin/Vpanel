@@ -32,7 +32,7 @@ func (s *Service) ListByCategory(ctx context.Context, category string, limit, of
 
 // GetArticle retrieves a help article by slug and increments view count.
 func (s *Service) GetArticle(ctx context.Context, slug string) (*repository.HelpArticle, error) {
-	article, err := s.helpRepo.GetBySlug(ctx, slug)
+	article, err := s.LookupArticle(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -152,4 +152,13 @@ func (s *Service) Update(ctx context.Context, article *repository.HelpArticle) e
 // Delete deletes a help article.
 func (s *Service) Delete(ctx context.Context, id int64) error {
 	return s.helpRepo.Delete(ctx, id)
+}
+
+func (s *Service) CategoryCounts(ctx context.Context) (map[string]int64, error) {
+	return s.helpRepo.CategoryCounts(ctx)
+}
+
+// LookupArticle retrieves an article without recording a page view.
+func (s *Service) LookupArticle(ctx context.Context, slug string) (*repository.HelpArticle, error) {
+	return s.helpRepo.GetBySlug(ctx, slug)
 }

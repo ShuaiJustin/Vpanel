@@ -15,12 +15,14 @@
 
     <div class="admin-page-body">
       <el-card shadow="never">
-        <div class="toolbar-row">
+        <div class="toolbar-row content-filters">
           <div class="toolbar-filters">
-            <el-select v-model="filterCategory" placeholder="全部分类" clearable @change="applyFilter">
+            <span>分类</span>
+            <el-select aria-label="分类" v-model="filterCategory" placeholder="全部分类" clearable @change="applyFilter">
               <el-option v-for="(label, value) in categoryLabels" :key="value" :label="label" :value="value" />
             </el-select>
-            <el-select v-model="filterPublished" placeholder="发布状态" clearable @change="applyFilter">
+            <span>发布状态</span>
+            <el-select aria-label="发布状态" v-model="filterPublished" placeholder="发布状态" clearable @change="applyFilter">
               <el-option label="已发布" value="true" />
               <el-option label="草稿" value="false" />
             </el-select>
@@ -78,6 +80,10 @@
 
     <el-dialog v-model="dialogOpen" :title="editingId ? '编辑文章' : '新建文章'" width="min(680px, 94vw)">
       <el-form :model="form" label-position="top">
+        <div class="switch-row">
+          <el-checkbox v-model="form.is_featured">设为推荐文章</el-checkbox>
+          <el-checkbox v-model="form.is_published">立即发布</el-checkbox>
+        </div>
         <el-form-item label="标题" required>
           <el-input v-model="form.title" maxlength="200" placeholder="例如：Clash 客户端快速导入教程" />
         </el-form-item>
@@ -97,14 +103,10 @@
         <el-form-item label="正文内容" required>
           <el-input v-model="form.content" type="textarea" :rows="8" placeholder="输入帮助文档内容" />
         </el-form-item>
-        <div class="switch-row">
-          <el-checkbox v-model="form.is_featured">设为推荐文章</el-checkbox>
-          <el-checkbox v-model="form.is_published">立即发布</el-checkbox>
-        </div>
       </el-form>
       <template #footer>
         <el-button @click="dialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveItem">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="saveItem">{{ form.is_published ? '保存并发布' : '保存草稿' }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -118,12 +120,7 @@ import api from '@/api/base'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { extractErrorMessage } from '@/utils/entitlement'
 
-const categoryLabels = {
-  'getting-started': '快速入门',
-  'client-setup': '客户端设置',
-  troubleshooting: '故障排除',
-  faq: '常见问题'
-}
+import { categoryLabels } from '@/utils/helpCategories'
 
 const pageSize = 20
 const page = ref(1)
@@ -142,7 +139,7 @@ const form = reactive({
   tags: '',
   content: '',
   is_featured: false,
-  is_published: true
+  is_published: false
 })
 
 async function loadArticles() {
@@ -179,7 +176,7 @@ function openCreate() {
     tags: '',
     content: '',
     is_featured: false,
-    is_published: true
+    is_published: false
   })
   dialogOpen.value = true
 }
@@ -255,7 +252,7 @@ onMounted(loadArticles)
 .toolbar-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .toolbar-filters { display: flex; gap: 12px; flex-wrap: wrap; }
 .form-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.switch-row { display: flex; gap: 20px; }
+.switch-row { display: flex; flex-wrap: wrap; gap: 20px; }
 .pagination-row { margin-top: 16px; justify-content: flex-end; }
 @media (max-width: 768px) { .form-row-2 { grid-template-columns: 1fr; } }
 </style>

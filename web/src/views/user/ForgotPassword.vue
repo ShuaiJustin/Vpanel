@@ -117,8 +117,8 @@ const forgotRules = {
 async function handleSubmit() {
   if (!forgotFormRef.value) return
   
+  if (loading.value || !await forgotFormRef.value.validate().catch(() => false)) return
   try {
-    await forgotFormRef.value.validate()
     loading.value = true
     
     await userStore.forgotPassword(forgotForm.email)

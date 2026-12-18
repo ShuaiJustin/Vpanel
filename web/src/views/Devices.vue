@@ -4,7 +4,8 @@
     <h1>我的设备</h1>
 
     <!-- 设备槽位信息 -->
-    <el-card class="device-quota-card">
+    <el-skeleton v-if="!devicesUpdatedAt && loading" :rows="2" animated />
+    <el-card v-if="devicesUpdatedAt" class="device-quota-card">
       <div class="quota-info">
         <div class="quota-item">
           <span class="quota-label">在线设备</span>
@@ -55,6 +56,7 @@
       />
 
       <div v-else class="device-list">
+        <p>按来源 IP 汇总。相同代理编号可能对应不同设备，请结合 IP、地区和最后活动时间核对。</p>
         <el-card
           v-for="device in devices"
           :key="device.ip"
@@ -318,7 +320,7 @@ const normalizeDevice = (device, currentIP = "") => {
     countryFlag,
     isCurrent,
     kicking: false,
-    userAgent: device.user_agent || device.userAgent || "",
+    userAgent: (device.user_agent || device.userAgent || "").replace(/^Proxy #(\d+) connection$/i, "代理连接 #$1"),
     lastActivity: formatDateTime(device.last_active || device.lastActivity),
     locationText: buildLocationText(country, city, countryFlag),
   };
@@ -410,7 +412,7 @@ const fetchDevices = async (options = {}) => {
 // 踢出设备
 const kickDevice = (device) => {
   ElMessageBox.confirm(
-    `确定要踢出设备 ${device.ip} 吗？该设备将需要重新连接。`,
+    `确定要断开来源 IP ${device.ip} 下的连接吗？`,
     "踢出设备",
     {
       confirmButtonText: "确定",
