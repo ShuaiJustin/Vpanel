@@ -858,6 +858,10 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 		return nil, "", "", err
 	}
 
+	if g, ok := generator.(*subgenerators.ShadowrocketGenerator); ok && (options == nil || len(options.Protocols) == 0) {
+		g.WithRoutesFile("/app/configs/shadowrocket-routes.json", userID)
+	}
+
 	// Generate content
 	content, err := generator.Generate(proxies, s.buildGeneratorOptions(options))
 	if err != nil {

@@ -15,7 +15,7 @@ import (
 
 // ShadowrocketGenerator generates subscription content in Shadowrocket format.
 // This format is similar to V2rayN but with some Shadowrocket-specific extensions.
-type ShadowrocketGenerator struct{}
+type ShadowrocketGenerator struct{ routes map[int64]mobileRoute }
 
 // NewShadowrocketGenerator creates a new Shadowrocket format generator.
 func NewShadowrocketGenerator() *ShadowrocketGenerator {
@@ -28,7 +28,17 @@ func (g *ShadowrocketGenerator) Generate(proxies []*repository.Proxy, options *G
 		options = DefaultOptions()
 	}
 
-	var links []string
+	var primary, links []string
+	for _, p := range proxies {
+		if p == nil || normalizeProtocolName(p.Protocol) != ProtocolVLESS {
+			continue
+		}
+		if r, ok := g.routes[p.ID]; ok {
+			if link := r.link(p, ExtractProxyInfo(p)); link != "" {
+				primary = append(primary, link)
+			}
+		}
+	}
 
 	for _, info := range ExtractProxyInfos(proxies) {
 		var link string
@@ -55,7 +65,7 @@ func (g *ShadowrocketGenerator) Generate(proxies []*repository.Proxy, options *G
 	}
 
 	// Join all links with newline and base64 encode
-	content := strings.Join(links, "\n")
+	content := strings.Join(append(primary, links...), "\n")
 	encoded := base64.StdEncoding.EncodeToString([]byte(content))
 
 	return []byte(encoded), nil
