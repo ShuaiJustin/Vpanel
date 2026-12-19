@@ -22,7 +22,7 @@
               <el-option v-for="(label, value) in categoryLabels" :key="value" :label="label" :value="value" />
             </el-select>
             <span>发布状态</span>
-            <el-select aria-label="发布状态" v-model="filterPublished" placeholder="发布状态" clearable @change="applyFilter">
+            <el-select aria-label="发布状态" v-model="filterPublished" placeholder="全部状态" clearable @change="applyFilter">
               <el-option label="已发布" value="true" />
               <el-option label="草稿" value="false" />
             </el-select>
@@ -30,7 +30,7 @@
           <el-button :loading="loading" @click="loadArticles">刷新</el-button>
         </div>
 
-        <el-table v-loading="loading" :data="articles" border stripe empty-text="暂无帮助文章">
+        <el-table class="mobile-records" v-loading="loading" :data="articles" border stripe empty-text="暂无帮助文章" :cell-style="mobileCellStyle">
           <el-table-column prop="id" label="ID" width="75" />
           <el-table-column label="标题" min-width="220">
             <template #default="{ row }">
@@ -72,13 +72,13 @@
           class="pagination-row"
           :page-size="pageSize"
           :total="total"
-          layout="total, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, prev, pager, next'"
           @current-change="loadArticles"
         />
       </el-card>
     </div>
 
-    <el-dialog v-model="dialogOpen" :title="editingId ? '编辑文章' : '新建文章'" width="min(680px, 94vw)">
+    <el-dialog :append-to-body="isMobile" v-model="dialogOpen" :title="editingId ? '编辑文章' : '新建文章'" width="min(680px, 94vw)">
       <el-form :model="form" label-position="top">
         <div class="switch-row">
           <el-checkbox v-model="form.is_featured">设为推荐文章</el-checkbox>
@@ -113,6 +113,8 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -121,6 +123,8 @@ import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { extractErrorMessage } from '@/utils/entitlement'
 
 import { categoryLabels } from '@/utils/helpCategories'
+
+const { isMobile } = useViewport()
 
 const pageSize = 20
 const page = ref(1)
@@ -230,7 +234,7 @@ async function saveItem() {
 async function removeItem(row) {
   const id = row.id ?? row.ID
   try {
-    await ElMessageBox.confirm('确定删除这篇文章吗？', '删除文章', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除文章 #${id}「${row.title || row.Title}」吗？`, '删除文章', { type: 'warning' })
     await api.delete(`/admin/help-articles/${id}`)
     ElMessage.success('文章已删除')
     await loadArticles()

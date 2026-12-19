@@ -144,10 +144,12 @@
             </div>
 
             <el-table
+              class="mobile-records mobile-sortable"
               v-loading="liveLoading"
               :data="filteredLiveRows"
               stripe
               empty-text="当前没有已建立的入站 TCP 连接"
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 label="来源 IP"
@@ -200,7 +202,7 @@
               <el-table-column
                 label="操作"
                 width="96"
-                fixed="right"
+                :fixed="isMobile ? false : 'right'"
               >
                 <template #default="{ row }">
                   <el-button
@@ -254,10 +256,12 @@
             </div>
 
             <el-table
+              class="mobile-records"
               v-loading="dayLoading"
               :data="dayReport?.rows || []"
               stripe
               empty-text="该日期暂无记录（需先安装并运行采集服务，历史流量无法补录）"
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 prop="rank"
@@ -334,7 +338,7 @@
               <el-table-column
                 label="操作"
                 width="96"
-                fixed="right"
+                :fixed="isMobile ? false : 'right'"
               >
                 <template #default="{ row }">
                   <el-button
@@ -388,10 +392,12 @@
             </div>
 
             <el-table
+              class="mobile-records"
               v-loading="monthLoading"
               :data="monthReport?.rows || []"
               stripe
               empty-text="该月份暂无流量记录"
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 prop="rank"
@@ -468,7 +474,7 @@
               <el-table-column
                 label="操作"
                 width="96"
-                fixed="right"
+                :fixed="isMobile ? false : 'right'"
               >
                 <template #default="{ row }">
                   <el-button
@@ -494,7 +500,7 @@
                   v-model="queryIP"
                   placeholder="输入来源 IPv4 或 IPv6 地址"
                   clearable
-                  style="width: 280px"
+                  style="width: min(280px, 100%)"
                   @keyup.enter="loadIPHistory"
                 />
                 <el-button
@@ -523,10 +529,12 @@
             </div>
 
             <el-table
+              class="mobile-records"
               v-loading="ipLoading"
               :data="ipReport?.rows || []"
               stripe
               empty-text="请输入 IP 查询，或从实时连接 / 排行表点击任意 IP"
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 prop="date"
@@ -742,9 +750,11 @@
               </div>
 
               <el-table
+                class="mobile-records mobile-sortable"
                 :data="filteredAppDomains"
                 stripe
                 empty-text="该筛选条件下暂无代理请求日志"
+                :cell-style="mobileCellStyle"
               >
                 <el-table-column
                   prop="rank"
@@ -842,11 +852,15 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { nodesApi } from '@/api'
 import { extractErrorMessage } from '@/utils/entitlement'
+
+const { isMobile } = useViewport()
 
 const todayStr = () => {
   const now = new Date()
@@ -1547,5 +1561,22 @@ onMounted(() => {
   .status-grid {
     grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 768px) {
+  .tab-toolbar__group, .quality-note {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .tab-toolbar__group .el-button { margin-left: 0; }
+  .tab-toolbar .el-button { min-height: 40px; }
+  .ip-link, .ip-link code {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .ip-link :deep(span) { min-width: 0; }
 }
 </style>

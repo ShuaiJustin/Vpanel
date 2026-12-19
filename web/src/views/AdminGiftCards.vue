@@ -93,7 +93,7 @@
     </AdminStickyChrome>
     <div class="admin-page-body">
 
-    <div class="table-shell">
+    <div class="table-shell identity-table">
       <el-table
         v-loading="loading"
         :data="giftCards"
@@ -172,10 +172,11 @@
           label="操作"
           min-width="170"
           align="right"
-          fixed="right"
+          :fixed="isMobile ? false : 'right'"
         >
           <template #default="{ row }">
             <div class="operation-btns">
+              <strong v-if="isMobile" class="mobile-action-identity">礼品卡 #{{ row.id }}</strong>
               <el-button
                 v-if="row.status === 'active'"
                 size="small"
@@ -215,13 +216,14 @@
         v-model:page-size="pagination.pageSize"
         :total="pagination.total"
         :page-sizes="[10, 20, 50]"
-        layout="total, sizes, prev, pager, next"
+        :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
         @current-change="fetchGiftCards"
         @size-change="handleSizeChange"
       />
     </div>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="dialogVisible"
       title="批量创建礼品卡"
       :width="isMobile ? 'calc(100vw - 24px)' : '500px'"
@@ -233,7 +235,7 @@
         :label-width="isMobile ? '76px' : '100px'"
       >
         <el-form-item
-          label="数量"
+          :label="isMobile ? '数量（最多 1000 张）' : '数量'"
           prop="count"
         >
           <el-input-number
@@ -241,10 +243,10 @@
             :min="1"
             :max="1000"
           />
-          <span class="form-unit">最多 1000 张</span>
+          <span v-if="!isMobile" class="form-unit">最多 1000 张</span>
         </el-form-item>
         <el-form-item
-          label="面值"
+          label="面值（元）"
           prop="value"
         >
           <el-input-number
@@ -252,7 +254,6 @@
             :min="0.01"
             :precision="2"
           />
-          <span class="form-unit">元</span>
         </el-form-item>
         <el-form-item
           label="前缀"
@@ -268,7 +269,18 @@
           label="过期时间"
           prop="expires_at"
         >
+          <div v-if="isMobile" class="mobile-dates">
+            <input
+              type="datetime-local"
+              aria-label="过期时间"
+              step="1"
+              :value="localDateTime(form.expires_at)"
+              @input="form.expires_at = $event.target.value ? new Date($event.target.value) : null"
+            >
+            <span class="expiry-hint">留空则永久有效</span>
+          </div>
           <el-date-picker
+            v-else
             v-model="form.expires_at"
             type="datetime"
             placeholder="可选，留空永不过期"
@@ -291,6 +303,7 @@
     </el-dialog>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="successDialogVisible"
       title="创建成功"
       :width="isMobile ? 'calc(100vw - 24px)' : '600px'"
@@ -345,6 +358,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, CopyDocument } from '@element-plus/icons-vue'
 import { giftCardsApi } from '@/api/index'
 import { copyText } from '@/utils/clipboard'
+import { localDateTime } from '@/utils/date'
 import { useViewport } from '@/composables/useViewport'
 import { extractErrorMessage } from '@/utils/entitlement'
 
@@ -375,7 +389,7 @@ const rules = {
 
 const formatPrice = (price) => (Number(price || 0) / 100).toFixed(2)
 const formatTime = (time) => time ? new Date(time).toLocaleString('zh-CN') : '-'
-const disabledDate = (date) => date < new Date()
+const disabledDate = (date) => date < new Date().setHours(0, 0, 0, 0)
 const unwrapPayload = (response) => response?.data ?? response ?? {}
 
 const getStatusType = (status) => {
@@ -459,7 +473,12 @@ const showCreateDialog = () => {
 }
 
 const submitForm = async () => {
-  await formRef.value.validate()
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+  if (form.expires_at && !(form.expires_at.getTime() > Date.now())) {
+    ElMessage.warning('过期时间必须晚于当前时间')
+    return
+  }
   submitting.value = true
   try {
     const data = {
@@ -483,7 +502,7 @@ const submitForm = async () => {
 
 const disableGiftCard = async (gc) => {
   try {
-    await ElMessageBox.confirm('确定要禁用此礼品卡吗？', '提示', { type: 'warning' })
+    await ElMessageBox.confirm(`确定禁用礼品卡 #${gc.id} 吗？`, '提示', { type: 'warning' })
   } catch {
     return
   }
@@ -510,7 +529,7 @@ const enableGiftCard = async (gc) => {
 
 const deleteGiftCard = async (gc) => {
   try {
-    await ElMessageBox.confirm('确定要删除此礼品卡吗？', '提示', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除礼品卡 #${gc.id} 吗？`, '提示', { type: 'warning' })
   } catch {
     return
   }
@@ -552,6 +571,12 @@ onMounted(() => {
   min-width: 980px;
 }
 
+.expiry-hint {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--el-text-color-regular);
+}
+
 .form-unit {
   margin-left: 8px;
   font-size: 12px;
@@ -564,7 +589,7 @@ onMounted(() => {
   }
 
   .giftcards-table {
-    min-width: 760px;
+    min-width: 0;
   }
 }
 </style>

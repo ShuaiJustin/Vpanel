@@ -892,7 +892,7 @@ function formatHealthCheckReason(message) {
   if (/Health check failed/i.test(raw)) {
     const translated = raw
       .replace(/Health check failed:\s*/i, "")
-      .replace(/[\[\]]/g, "")
+      .replace(/[[\]]/g, "")
       .replace(/TCP connection failed/gi, "TCP 连接失败")
       .replace(/API not responding/gi, "Agent API 无响应")
       .replace(/Xray not running/gi, "Xray 未运行")
@@ -2001,5 +2001,13 @@ onUnmounted(() => {
     flex-direction: column;
     align-items: flex-start;
   }
+}
+
+@media (max-width: 480px) {
+  .metric-top { flex-direction: column-reverse; gap: 8px; }
+  .metric-icon-shell { width: 36px; height: 36px; }
+  .node-dashboard-page .metric-top .metric-value { font-size: 21px; overflow-wrap: anywhere; }
+  .status-orb { flex-shrink: 0; width: 44px; height: 44px; }
+  .highlight-chip { padding: 8px; overflow-wrap: anywhere; }
 }
 </style>

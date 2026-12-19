@@ -109,7 +109,18 @@
             </template>
           </el-input>
         </el-form-item>
-        <el-form-item label="时间范围">
+        <div v-if="isMobile" class="mobile-dates">
+          <label v-for="(label, i) in ['开始时间', '结束时间']" :key="label">
+            {{ label }}
+            <input
+              type="datetime-local"
+              step="1"
+              :value="localDateTime(filterForm.dateRange?.[i])"
+              @input="setFilterTime(i, $event.target.value)"
+            >
+          </label>
+        </div>
+        <el-form-item v-else label="时间范围">
           <el-date-picker
             v-model="filterForm.dateRange"
             type="datetimerange"
@@ -138,7 +149,26 @@
 
 
     <!-- 日志列表 -->
-    <div class="table-shell">
+    <div v-if="isMobile" v-loading="loading" class="admin-mobile-list">
+      <el-empty v-if="!loading && !logs.length" description="暂无匹配日志" />
+      <button
+        v-for="log in logs"
+        :key="log.id"
+        type="button"
+        class="admin-mobile-record log-record"
+        @click="showLogDetail(log)"
+      >
+        <span class="log-summary">
+          <el-tag :type="getLevelTagType(log.level)" size="small">
+            {{ (log.level || '').toUpperCase() }}
+          </el-tag>
+          <span>{{ log.source }} · #{{ log.id }}</span>
+        </span>
+        <span class="log-excerpt">{{ log.message }}</span>
+        <span class="log-summary">{{ formatDateTime(log.created_at) }} <span>详情 ›</span></span>
+      </button>
+    </div>
+    <div v-else class="table-shell">
       <el-table
         v-loading="loading"
         :data="logs"
@@ -220,6 +250,7 @@
 
     <!-- 日志详情弹窗 -->
     <el-dialog
+      :append-to-body="isMobile"
       v-model="detailDialogVisible"
       title="日志详情"
       :width="detailDialogWidth"
@@ -303,6 +334,7 @@
 
     <!-- 清理对话框 -->
     <el-dialog
+      :append-to-body="isMobile"
       v-model="cleanupDialogVisible"
       title="清理过期日志"
       :width="compactDialogWidth"
@@ -317,7 +349,6 @@
             :min="1"
             :max="365"
           />
-          <span style="margin-left: 10px; color: #909399;">天</span>
         </el-form-item>
         <div class="cleanup-note">
           仅删除早于该保留天数的旧日志，不会清空最近产生的访问记录。
@@ -347,6 +378,7 @@
 
     <!-- 导出对话框 -->
     <el-dialog
+      :append-to-body="isMobile"
       v-model="exportDialogVisible"
       title="导出日志"
       :width="compactDialogWidth"
@@ -397,6 +429,7 @@ import { computed, ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Download, Delete } from '@element-plus/icons-vue'
 import { logsApi } from '@/api'
+import { localDateTime } from '@/utils/date'
 import { useViewport } from '@/composables/useViewport'
 import { extractErrorMessage } from '@/utils/entitlement'
 
@@ -416,6 +449,21 @@ const filterForm = reactive({
   keyword: '',
   dateRange: null
 })
+
+function setFilterTime(index, value) {
+  const range = [...(filterForm.dateRange || [])]
+  range[index] = value ? new Date(value).toISOString() : null
+  filterForm.dateRange = range.some(Boolean) ? range : null
+}
+
+function validRange() {
+  const [start, end] = filterForm.dateRange || []
+  if (start && end && Date.parse(start) > Date.parse(end)) {
+    ElMessage.warning('结束时间不能早于开始时间')
+    return false
+  }
+  return true
+}
 
 // 详情弹窗
 const detailDialogVisible = ref(false)
@@ -468,6 +516,7 @@ onMounted(() => {
 
 // 获取日志列表
 const fetchLogs = async () => {
+  if (!validRange()) return
   loading.value = true
   try {
     const params = {
@@ -484,10 +533,8 @@ const fetchLogs = async () => {
     if (filterForm.keyword) {
       params.keyword = filterForm.keyword
     }
-    if (filterForm.dateRange && filterForm.dateRange.length === 2) {
-      params.start_time = filterForm.dateRange[0]
-      params.end_time = filterForm.dateRange[1]
-    }
+    if (filterForm.dateRange?.[0]) params.start_time = filterForm.dateRange[0]
+    if (filterForm.dateRange?.[1]) params.end_time = filterForm.dateRange[1]
 
     const response = await logsApi.getLogs(params)
     logs.value = response.logs || []
@@ -594,6 +641,7 @@ const handleCleanup = async () => {
 
 // 显示导出对话框
 const handleExport = () => {
+  if (!validRange()) return
   exportDialogVisible.value = true
 }
 
@@ -614,10 +662,8 @@ const confirmExport = async () => {
     if (filterForm.keyword) {
       params.keyword = filterForm.keyword
     }
-    if (filterForm.dateRange && filterForm.dateRange.length === 2) {
-      params.start_time = filterForm.dateRange[0]
-      params.end_time = filterForm.dateRange[1]
-    }
+    if (filterForm.dateRange?.[0]) params.start_time = filterForm.dateRange[0]
+    if (filterForm.dateRange?.[1]) params.end_time = filterForm.dateRange[1]
 
     const response = await logsApi.exportLogs(params)
     
@@ -817,13 +863,43 @@ const formatDateTime = (dateStr) => {
     gap: 12px;
   }
 
-  .actions {
-    width: 100%;
+  .header .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1.35fr;
+    gap: 8px;
   }
 
   .actions .el-button {
-    flex: 1 1 calc(50% - 6px);
     min-width: 0;
+    min-height: 44px;
+    padding-inline: 4px;
+  }
+
+  .log-record {
+    font: inherit;
+    text-align: left;
+  }
+
+  .log-summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--el-text-color-secondary);
+  }
+
+  .log-excerpt {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    color: var(--el-text-color-primary);
+    font-size: 14px;
+  }
+
+  .log-summary:last-child span {
+    color: var(--el-color-primary);
   }
 
   .filter-form {

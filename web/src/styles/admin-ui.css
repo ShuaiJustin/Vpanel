@@ -1475,12 +1475,43 @@
   }
 
   .app-container .content .el-card__header,
-  .app-container .content .el-card__body,
-  .app-container .content .el-dialog__header,
-  .app-container .content .el-dialog__body,
-  .app-container .content .el-dialog__footer {
+  .app-container .content .el-card__body {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  /* Keep the title and actions reachable while only the form scrolls. */
+  .admin-shell-active .el-overlay-dialog .el-dialog:not(.is-fullscreen) {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    border-radius: 16px;
+    overflow: hidden;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px - env(safe-area-inset-bottom));
+  }
+  .admin-shell-active .el-overlay-dialog .el-dialog .el-dialog__header {
+    flex: none;
+    margin: 0;
+    padding: 14px 52px 14px 16px;
+    border-bottom: 1px solid var(--el-border-color-lighter);
+  }
+  .admin-shell-active .el-overlay-dialog .el-dialog .el-dialog__body {
+    min-height: 0;
+    max-height: none;
+    padding: 16px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 12px;
+  }
+  .admin-shell-active .el-overlay-dialog .el-dialog .el-dialog__footer {
+    flex: none;
+    padding: 12px 16px;
+    border-top: 1px solid var(--el-border-color-lighter);
+    overflow-wrap: anywhere;
+  }
+  .admin-shell-active .el-dialog__body > .el-form > .el-form-item:last-child {
+    margin-bottom: 0;
   }
 
   .app-container .content .pagination-container {
@@ -1728,21 +1759,72 @@ body.admin-shell-active {
     flex-basis: 100%;
   }
   .admin-shell-active .mobile-dates .el-date-editor,
-  .admin-shell-active .el-dialog .el-form--label-top :is(.el-select, .el-input-number) {
+  .admin-shell-active .el-dialog .el-form-item__content > :is(.el-select, .el-input-number, .el-date-editor) {
     width: 100%;
     min-width: 0;
     max-width: 100%;
   }
-  .admin-shell-active .el-dialog .el-form--label-top .el-form-item__content {
+  .admin-shell-active .el-dialog .el-form-item__content {
     min-width: 0;
     margin-left: 0 !important;
     overflow-wrap: anywhere;
+    row-gap: 6px;
+  }
+  .admin-shell-active .el-dialog .el-form-item__content > :is(.form-tip, .form-unit) {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--el-text-color-regular);
+    line-height: 1.5;
+  }
+  .admin-shell-active .el-dialog .el-form-item__content:has(> .el-button + .el-button) {
+    column-gap: 8px;
+  }
+  .admin-shell-active .el-dialog .el-form-item__content > .el-button {
+    margin-left: 0 !important;
+  }
+  .admin-shell-active :is(.el-dialog, .filter-form, .trial-search-form) :is(.el-input__wrapper, .el-select__wrapper, .el-button:not(.is-link)) {
+    min-height: 44px;
+  }
+  .admin-shell-active :is(.el-dialog, .filter-form, .trial-search-form) :is(.el-input__inner, .el-textarea__inner, .el-select__input) {
+    font-size: 16px;
+  }
+  .admin-shell-active .el-dialog .el-input-number {
+    line-height: 42px;
+  }
+  .admin-shell-active .el-dialog :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-button) {
+    border-radius: 10px;
+  }
+  .admin-shell-active .el-dialog .el-input-number :is(.el-input-number__increase, .el-input-number__decrease) {
+    background: var(--el-fill-color);
+  }
+  .admin-shell-active .el-dialog .el-input-number:not(.is-controls-right) .el-input-number__decrease {
+    border-radius: 10px 0 0 10px;
+  }
+  .admin-shell-active .el-dialog .el-input-number:not(.is-controls-right) .el-input-number__increase {
+    border-radius: 0 10px 10px 0;
+  }
+  .admin-shell-active .el-dialog .el-input-number:not(.is-controls-right) .el-input__wrapper {
+    padding-inline: 48px;
+  }
+  .admin-shell-active .el-dialog .el-input-number:not(.is-controls-right) :is(.el-input-number__increase, .el-input-number__decrease) {
+    width: 42px;
+  }
+  .admin-shell-active .el-dialog .el-form-item__error {
+    position: static;
+    flex-basis: 100%;
+    line-height: 1.4;
   }
   .admin-shell-active .el-dialog .el-form--label-top .el-form-item__label {
     width: auto !important;
   }
   .admin-shell-active .el-dialog .el-radio-group { gap: 6px; }
   .admin-shell-active .el-dialog .el-radio { white-space: normal; margin-right: 8px; }
+}
+.mobile-dates label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--el-text-color-regular);
 }
 .mobile-dates input[type="datetime-local"] {
   display: block;
@@ -1752,6 +1834,7 @@ body.admin-shell-active {
   padding: 8px;
   min-height: 44px;
   font: inherit;
+  font-size: 16px;
   color: var(--el-text-color-primary);
   background-color: var(--el-bg-color);
   border: 1px solid var(--el-border-color);
@@ -1767,6 +1850,30 @@ body.admin-shell-active {
   }
   .identity-table :is(.el-table__header-wrapper, colgroup) { display: none; }
   .identity-table tbody { display: block; }
+  .app-container .content :is(.admin-coupons-page, .admin-giftcards-page, .node-operations-index-page) .identity-table .el-table__row .stack-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .app-container .content .identity-table .operation-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .identity-table .operation-btns .el-button {
+    margin-left: 0;
+    min-height: 40px;
+  }
+
+  .app-container .content .identity-table .mono-code__value {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .identity-table .el-table__row {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

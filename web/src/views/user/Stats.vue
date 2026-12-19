@@ -279,8 +279,10 @@
 
       <div class="table-wrap">
         <el-table
+          class="mobile-records"
           :data="records"
           stripe
+          :cell-style="mobileCellStyle"
         >
           <el-table-column
             label="日期"
@@ -318,6 +320,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { ref, reactive, onMounted, onBeforeUnmount, nextTick, watch, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { 

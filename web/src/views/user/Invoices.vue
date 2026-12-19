@@ -31,9 +31,11 @@
       </el-alert>
 
       <el-table
+        class="mobile-records"
         v-else-if="invoices.length"
         :data="invoices"
         style="width: 100%"
+        :cell-style="mobileCellStyle"
       >
         <el-table-column
           prop="invoice_no"
@@ -61,7 +63,7 @@
         <el-table-column
           label="操作"
           width="120"
-          fixed="right"
+          :fixed="isMobile ? false : 'right'"
         >
           <template #default="{ row }">
             <el-button
@@ -104,7 +106,7 @@
           v-model:page-size="pagination.pageSize"
           :total="pagination.total"
           :page-sizes="[10, 20, 50]"
-          layout="total, sizes, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
           @size-change="handleSizeChange"
           @current-change="handlePageChange"
         />
@@ -114,12 +116,16 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
 import { invoicesApi } from '@/api/index'
 import { extractErrorMessage } from '@/utils/entitlement'
+
+const { isMobile } = useViewport()
 
 const router = useRouter()
 

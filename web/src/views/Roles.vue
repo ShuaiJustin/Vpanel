@@ -161,6 +161,7 @@
 
     <!-- 创建/编辑角色对话框 -->
     <el-dialog 
+      :append-to-body="isMobile"
       v-model="dialogVisible" 
       :title="isEdit ? '编辑角色' : '新建角色'"
       :width="dialogWidth"
@@ -449,6 +450,26 @@ onMounted(() => {
 @media (max-width: 768px) {
   .roles-page {
     padding: 12px;
+  }
+
+  .role-form :deep(.el-checkbox-group) {
+    width: 100%;
+  }
+
+  .role-form :deep(.el-checkbox) {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    height: auto;
+    width: 100%;
+    padding: 8px 0;
+    margin: 0;
+    border-bottom: 1px solid var(--el-border-color-lighter);
+  }
+
+  .role-form :deep(.el-checkbox__label) {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .card-header {

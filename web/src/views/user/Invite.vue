@@ -163,8 +163,10 @@
       </template>
 
       <el-table
+        class="mobile-records"
         v-if="referrals.length" :data="referrals"
         style="width: 100%"
+        :cell-style="mobileCellStyle"
       >
         <el-table-column
           prop="invitee_id"
@@ -215,7 +217,7 @@
           v-model:current-page="referralPagination.page"
           :total="referralPagination.total"
           :page-size="referralPagination.pageSize"
-          layout="prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'prev, pager, next'"
           @current-change="handleReferralPageChange"
         />
       </div>
@@ -231,8 +233,10 @@
       </template>
 
       <el-table
+        class="mobile-records"
         v-if="commissions.length" :data="commissions"
         style="width: 100%"
+        :cell-style="mobileCellStyle"
       >
         <el-table-column
           prop="from_user_id"
@@ -299,7 +303,7 @@
           v-model:current-page="commissionPagination.page"
           :total="commissionPagination.total"
           :page-size="commissionPagination.pageSize"
-          layout="prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'prev, pager, next'"
           @current-change="handleCommissionPageChange"
         />
       </div>
@@ -308,6 +312,8 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -318,6 +324,8 @@ import { copyText } from '@/utils/clipboard'
 import { extractErrorMessage } from '@/utils/entitlement'
 
 import { getOAuthProviders } from '@/api/modules/portal/auth'
+
+const { isMobile } = useViewport()
 const registration = ref('loading')
 const router = useRouter()
 const inviteStore = useInviteStore()
@@ -582,11 +590,22 @@ onMounted(async () => {
 
 @media (max-width: 768px) {
   .invite-content {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .invite-qr-section canvas {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .invite-code {
+    font-size: clamp(20px, 6vw, 28px);
+    letter-spacing: 2px;
   }
 
   .stats-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

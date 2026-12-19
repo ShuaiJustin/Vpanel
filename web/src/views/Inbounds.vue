@@ -159,6 +159,7 @@
     <div class="admin-page-body">
 
     <el-dialog
+      :append-to-body="compact"
       v-model="autoProxyDialogVisible"
       title="默认自动生成协议"
       width="520px"
@@ -434,6 +435,7 @@
 
     <!-- 添加入站对话框 -->
     <el-dialog
+      :append-to-body="compact"
       v-model="addInboundDialogVisible"
       :title="dialogMode === 'edit' ? '编辑协议' : '添加协议'"
       width="560px"
@@ -482,7 +484,8 @@
           prop="node_id"
         >
           <el-select 
-            v-model="inboundForm.node_id" 
+            v-model="inboundForm.node_id"
+            popper-class="inbound-node-options"
             placeholder="选择节点" 
             clearable
             filterable
@@ -495,12 +498,12 @@
               :value="node.id"
             >
               <span>{{ node.name }}</span>
-              <span style="float: right; color: var(--el-text-color-secondary); font-size: 12px">
+              <span class="inbound-node-meta">
                 {{ node.access_domain || node.address }}{{ node.ipv6_address ? ' · 双栈' : '' }} · {{ node.status === 'online' ? '在线' : '离线' }}
               </span>
             </el-option>
           </el-select>
-          <div style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 4px">
+          <div class="form-tip">
             建议绑定到具体在线节点；选择节点时会自动带入该节点已配置的 TLS 域名。
           </div>
         </el-form-item>
@@ -511,8 +514,11 @@
         >
           <el-input
             v-model="inboundForm.listen"
-            placeholder="留空默认监听（双栈/IPv6 节点自动 ::，IPv4 节点 0.0.0.0）"
+            placeholder="留空使用默认地址"
           />
+          <div class="form-tip">
+            双栈和 IPv6 节点默认监听 ::，IPv4 节点默认监听 0.0.0.0。
+          </div>
         </el-form-item>
         
         <el-form-item
@@ -1188,6 +1194,7 @@
 
     <!-- 二维码对话框 -->
     <el-dialog
+      :append-to-body="compact"
       v-model="qrCodeDialogVisible"
       title="分享二维码"
       width="380px"
@@ -2221,10 +2228,9 @@ const loadInbounds = async () => {
     // Keep the full list for rich search and cross-page batch actions; use fewer requests.
     const pageLimit = 500
     let expectedTotal = 0
-    let offset = 0
     loadFailed.value = false
 
-    while (true) {
+    for (let offset = 0; ; offset += pageLimit) {
       const response = await api.get('/proxies', {
         params: {
           limit: pageLimit,
@@ -2253,8 +2259,6 @@ const loadInbounds = async () => {
           break
         }
       }
-
-      offset += pageLimit
     }
 
     const dedupedRows = Array.from(new Map(allRows.map((item) => [item.id, item])).values())
@@ -3698,7 +3702,14 @@ const downloadQrCode = async () => {
   width: 104px;
 }
 
+.inbound-node-meta {
+  float: right;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
 .form-tip {
+  line-height: 1.55;
   font-size: 12px;
   color: var(--el-text-color-secondary, #909399);
   margin-top: 4px;
@@ -3803,6 +3814,19 @@ const downloadQrCode = async () => {
   .header-actions :deep(.el-button) {
     width: 100%;
     justify-content: center;
+  }
+
+  :global(.inbound-node-options .el-select-dropdown__item) {
+    height: auto;
+    padding: 8px 14px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+  }
+
+  .inbound-node-meta {
+    display: block;
+    float: none;
   }
 
   .auto-proxy-priority {

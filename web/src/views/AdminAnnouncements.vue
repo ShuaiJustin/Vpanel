@@ -22,7 +22,7 @@
               <el-option v-for="(label, value) in categoryLabels" :key="value" :label="label" :value="value" />
             </el-select>
             <span>发布状态</span>
-            <el-select aria-label="发布状态" v-model="filterPublished" placeholder="发布状态" clearable @change="applyFilter">
+            <el-select aria-label="发布状态" v-model="filterPublished" placeholder="全部状态" clearable @change="applyFilter">
               <el-option label="已发布" value="true" />
               <el-option label="草稿" value="false" />
             </el-select>
@@ -30,7 +30,7 @@
           <el-button :loading="loading" @click="loadAnnouncements">刷新</el-button>
         </div>
 
-        <el-table v-loading="loading" :data="announcements" border stripe empty-text="暂无公告">
+        <el-table class="mobile-records" v-loading="loading" :data="announcements" border stripe empty-text="暂无公告" :cell-style="mobileCellStyle">
           <el-table-column prop="id" label="ID" width="75" />
           <el-table-column label="标题" min-width="220">
             <template #default="{ row }">
@@ -69,13 +69,13 @@
           class="pagination-row"
           :page-size="pageSize"
           :total="total"
-          layout="total, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, prev, pager, next'"
           @current-change="loadAnnouncements"
         />
       </el-card>
     </div>
 
-    <el-dialog v-model="dialogOpen" :title="editingId ? '编辑公告' : '发布公告'" width="min(640px, 94vw)">
+    <el-dialog :append-to-body="isMobile" v-model="dialogOpen" :title="editingId ? '编辑公告' : '发布公告'" width="min(640px, 94vw)">
       <el-form :model="form" label-position="top">
         <el-form-item label="标题" required>
           <el-input v-model="form.title" maxlength="200" placeholder="输入公告标题" />
@@ -102,12 +102,16 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import api from '@/api/base'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { extractErrorMessage } from '@/utils/entitlement'
+
+const { isMobile } = useViewport()
 
 const categoryLabels = {
   general: '公告',
@@ -212,7 +216,7 @@ async function saveItem() {
 async function removeItem(row) {
   const id = row.id ?? row.ID
   try {
-    await ElMessageBox.confirm('确定删除这条公告吗？', '删除公告', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除公告 #${id}「${row.title || row.Title}」吗？`, '删除公告', { type: 'warning' })
     await api.delete(`/admin/announcements/${id}`)
     ElMessage.success('公告已删除')
     await loadAnnouncements()

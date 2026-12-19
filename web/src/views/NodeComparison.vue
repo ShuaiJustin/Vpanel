@@ -46,7 +46,7 @@
         <el-checkbox
           v-for="node in nodeStore.nodes"
           :key="node.id"
-          :label="node.id"
+          :value="node.id"
           :disabled="selectedNodeIds.length >= 5 && !selectedNodeIds.includes(node.id)"
         >
           <span class="node-checkbox-label">
@@ -74,15 +74,17 @@
       </template>
       <div class="table-shell">
         <el-table
+          class="mobile-records"
           :data="comparisonData"
           border
           style="width: 100%"
+          :cell-style="mobileCellStyle"
         >
           <el-table-column
             prop="metric"
             label="指标"
             width="150"
-            fixed
+            :fixed="!isMobile"
           />
           <el-table-column
             v-for="node in selectedNodes"
@@ -95,7 +97,7 @@
                 class="metric-cell"
                 :class="getCellClass(row, node)"
               >
-                <span class="metric-value">{{ getMetricValue(row, node) }}</span>
+                <span class="comparison-value">{{ getMetricValue(row, node) }}</span>
                 <el-icon
                   v-if="row.key !== 'name' && row.key !== 'region'"
                   class="rank-icon"
@@ -182,9 +184,11 @@
       </template>
       <div class="table-shell">
         <el-table
+          class="mobile-records mobile-sortable"
           :data="selectedNodes"
           border
           style="width: 100%"
+          :cell-style="mobileCellStyle"
         >
           <el-table-column
             prop="name"
@@ -274,6 +278,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -588,6 +593,18 @@ onMounted(fetchNodes)
     width: 100%;
   }
 
+  .comparison-value { font-weight: 600; overflow-wrap: anywhere; }
+  .selection-card .el-checkbox {
+    margin: 0;
+    width: 100%;
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .selection-card :deep(.el-checkbox__label) { min-width: 0; }
+
   .node-checkbox-label {
     display: flex;
     flex-wrap: wrap;
@@ -601,6 +618,7 @@ onMounted(fetchNodes)
   }
 
   .bar-container {
+    flex: none;
     width: 100%;
     margin: 8px 0;
   }

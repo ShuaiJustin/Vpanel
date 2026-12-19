@@ -129,7 +129,7 @@
         </div>
       </template>
 
-      <div class="table-shell">
+      <div class="table-shell identity-table">
         <el-table
           v-loading="nodeStore.loading"
           :data="filteredNodes"
@@ -265,11 +265,12 @@
           <el-table-column
             label="操作"
             width="220"
-            fixed="right"
+            :fixed="isMobile ? false : 'right'"
             align="right"
           >
             <template #default="{ row }">
               <div class="operation-btns">
+                <strong v-if="isMobile" class="mobile-action-identity">{{ row.name }} · #{{ row.id }}</strong>
                 <el-button
                   size="small"
                   type="primary"
@@ -306,7 +307,7 @@
         <el-pagination
           v-model:current-page="pagination.page"
           v-model:page-size="pagination.pageSize"
-          layout="total, sizes, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
           :page-sizes="[10, 20, 50, 100]"
           :total="nodeStore.total"
           @current-change="fetchNodes"
@@ -319,6 +320,7 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { computed, onMounted, onUnmounted, reactive, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -329,6 +331,8 @@ import { formatNodeEndpoint } from '@/composables/useNodePresentation'
 import { debounce } from '@/utils/debounce'
 import { extractErrorMessage } from '@/utils/entitlement'
 import { isValidIPv4Address, isValidIPv6Address } from '@/utils/validators'
+
+const { isMobile } = useViewport()
 
 const router = useRouter()
 const nodeStore = useNodeStore()
@@ -957,6 +961,10 @@ onUnmounted(() => {
 }
 
 @media (max-width: 768px) {
+  .nodes-table {
+    min-width: 0;
+  }
+
   .node-operations-index-page {
     padding: 12px;
   }

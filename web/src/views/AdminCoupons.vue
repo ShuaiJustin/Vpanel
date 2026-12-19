@@ -54,7 +54,7 @@
     </AdminStickyChrome>
     <div class="admin-page-body">
 
-    <div class="table-shell">
+    <div class="table-shell identity-table">
       <el-table
         v-loading="loading"
         :data="coupons"
@@ -149,10 +149,11 @@
           label="操作"
           width="150"
           align="right"
-          fixed="right"
+          :fixed="isMobile ? false : 'right'"
         >
           <template #default="{ row }">
             <div class="operation-btns">
+              <strong v-if="isMobile" class="mobile-action-identity">{{ row.name || row.code }} · #{{ row.id }}</strong>
               <el-button
                 size="small"
                 class="row-action row-action--primary"
@@ -182,13 +183,14 @@
         v-model:page-size="pagination.pageSize"
         :total="pagination.total"
         :page-sizes="[10, 20, 50]"
-        layout="total, sizes, prev, pager, next"
+        :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
         @current-change="fetchCoupons"
         @size-change="handleSizeChange"
       />
     </div>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="dialogVisible"
       :title="isEdit ? '编辑优惠券' : '创建优惠券'"
       :width="isMobile ? 'calc(100vw - 24px)' : '600px'"
@@ -548,7 +550,7 @@ const handleSizeChange = async (pageSize) => {
 
 const deleteCoupon = async (coupon) => {
   try {
-    await ElMessageBox.confirm('确定要删除此优惠券吗？', '提示', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除优惠券 #${coupon.id}「${coupon.code}」吗？`, '提示', { type: 'warning' })
   } catch {
     return
   }
@@ -586,7 +588,7 @@ onMounted(fetchCoupons)
   }
 
   .coupons-table {
-    min-width: 760px;
+    min-width: 0;
   }
 }
 </style>

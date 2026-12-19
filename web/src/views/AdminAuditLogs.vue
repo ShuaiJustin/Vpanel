@@ -21,7 +21,7 @@
         </div>
       </template>
 
-      <el-table :data="logs" stripe>
+      <el-table class="mobile-records" :data="logs" stripe :cell-style="mobileCellStyle">
         <el-table-column prop="created_at" label="时间" width="180">
           <template #default="{ row }">
             {{ formatDate(row.created_at) }}
@@ -48,7 +48,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="ip_address" label="IP" width="130" />
-        <el-table-column prop="details" label="详情" show-overflow-tooltip />
+        <el-table-column prop="details" label="详情" :show-overflow-tooltip="!isMobile" />
       </el-table>
 
       <div class="pager">
@@ -57,7 +57,7 @@
           v-model:page-size="pageSize"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
-          layout="total, sizes, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
           @current-change="load"
           @size-change="load"
         />
@@ -68,12 +68,16 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { ref, onMounted } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api/index'
 import { extractErrorMessage } from '@/utils/entitlement'
+
+const { isMobile } = useViewport()
 
 const logs = ref([])
 const total = ref(0)

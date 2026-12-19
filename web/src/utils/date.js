@@ -5,6 +5,9 @@ import 'dayjs/locale/zh-cn'
 dayjs.extend(relativeTime)
 dayjs.locale('zh-cn')
 
+// datetime-local expects wall time in the browser's timezone, without a UTC suffix.
+export const localDateTime = value => value ? dayjs(value).format('YYYY-MM-DDTHH:mm:ss') : ''
+
 export const formatDate = (date) => {
   if (!date) return '-'
   return dayjs(date).format('YYYY-MM-DD HH:mm:ss')

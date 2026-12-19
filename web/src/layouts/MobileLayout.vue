@@ -430,7 +430,7 @@ onMounted(() => {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-.tab-item {
+.mobile-tabbar .tab-item {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -449,8 +449,10 @@ onMounted(() => {
   outline-offset: -3px;
 }
 
-.tab-item.active {
+.mobile-tabbar .tab-item.active {
   color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: inset 0 3px var(--color-primary);
 }
 
 .tab-icon {

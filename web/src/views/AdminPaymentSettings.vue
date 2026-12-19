@@ -280,7 +280,7 @@
 
 <script setup>
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { paymentsApi, settingsApi } from '@/api'
 import { extractErrorMessage } from '@/utils/entitlement'
@@ -454,6 +454,13 @@ const loadSettings = async () => {
   }
 }
 
+let pageActive = true
+let savedMessage
+onBeforeUnmount(() => {
+  pageActive = false
+  savedMessage?.close()
+})
+
 const saveSettings = async () => {
   saving.value = true
   try {
@@ -481,7 +488,10 @@ const saveSettings = async () => {
     const response = await settingsApi.update(payload)
     applySettings(response?.data || {})
     await loadAvailableMethods()
-    ElMessage.success('支付/充值配置已保存')
+    if (pageActive) {
+      savedMessage?.close()
+      savedMessage = ElMessage.success('支付/充值配置已保存')
+    }
   } catch (error) {
     ElMessage.error(extractErrorMessage(error) || '保存支付/充值配置失败')
   } finally {

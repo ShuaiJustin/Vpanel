@@ -18,7 +18,7 @@
           <el-button :loading="loading" @click="loadTickets">刷新</el-button>
         </div>
         <el-alert v-if="listError" :title="listError" type="error" :closable="false" />
-        <el-table v-else v-loading="loading" :data="tickets" empty-text="暂无工单">
+        <el-table class="mobile-records" v-else v-loading="loading" :data="tickets" empty-text="暂无工单" :cell-style="mobileCellStyle">
           <el-table-column prop="id" label="编号" width="75" />
           <el-table-column label="主题" min-width="160">
             <template #default="{ row }">
@@ -49,13 +49,13 @@
           v-if="!listError && total > pageSize"
           v-model:current-page="page"
           class="ticket-pagination"
-          :page-size="pageSize" :total="total" layout="prev, pager, next"
+          :page-size="pageSize" :total="total" :layout="isMobile ? 'total, prev, next' : 'prev, pager, next'"
           @current-change="loadTickets"
         />
       </el-card>
     </div>
 
-    <el-dialog v-model="detailOpen" title="工单详情" width="min(640px, 94vw)">
+    <el-dialog :append-to-body="isMobile" v-model="detailOpen" title="工单详情" width="min(640px, 94vw)">
       <div v-if="loadingDetail" role="status">正在加载工单…</div>
       <el-alert v-else-if="detailError" :title="detailError" type="error" :closable="false">
         <el-button link type="primary" @click="loadDetail">重试</el-button>
@@ -92,12 +92,16 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api/base'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { extractErrorMessage } from '@/utils/entitlement'
 import { ticketCategories, ticketPriorities, ticketStatuses } from '@/utils/tickets'
+
+const { isMobile } = useViewport()
 
 const apiPath = '/admin/tickets'
 const pageSize = 20

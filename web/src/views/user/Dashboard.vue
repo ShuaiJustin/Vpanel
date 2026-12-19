@@ -939,6 +939,15 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
+  .dashboard-page {
+    padding: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .welcome-content {
+    max-width: 100%;
+  }
+
   .welcome-section {
     flex-direction: column;
     text-align: center;

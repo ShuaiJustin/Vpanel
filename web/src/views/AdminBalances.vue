@@ -197,9 +197,12 @@
         </div>
 
         <el-table
+          class="mobile-records"
+          v-if="loadingTransactions || transactions.length"
           v-loading="loadingTransactions"
           :data="transactions"
           border
+          :cell-style="mobileCellStyle"
         >
           <el-table-column label="类型" min-width="110">
             <template #default="{ row }">
@@ -220,7 +223,7 @@
               ¥{{ formatPrice(row.balance) }}
             </template>
           </el-table-column>
-          <el-table-column prop="description" label="说明" min-width="220" show-overflow-tooltip />
+          <el-table-column prop="description" label="说明" min-width="220" :show-overflow-tooltip="!isMobile" />
           <el-table-column prop="operator" label="操作人" min-width="120">
             <template #default="{ row }">
               {{ row.operator || '-' }}
@@ -243,7 +246,7 @@
             v-model:page-size="transactionPagination.pageSize"
             :total="transactionPagination.total"
             :page-sizes="[10, 20, 50]"
-            layout="total, sizes, prev, pager, next"
+            :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
             @size-change="handleTransactionSizeChange"
             @current-change="handleTransactionPageChange"
           />
@@ -255,11 +258,15 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { balanceApi, usersApi } from '@/api'
 import { extractErrorMessage } from '@/utils/entitlement'
+
+const { isMobile } = useViewport()
 
 const users = ref([])
 const selectedUserId = ref(null)
@@ -641,6 +648,17 @@ onMounted(loadUsers)
 }
 
 @media (max-width: 960px) {
+  .selector-grid, .detail-grid, .toolbar-grid {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .selector-user-meta {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
   .admin-balances-page {
     padding: 12px;
   }

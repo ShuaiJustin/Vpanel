@@ -775,7 +775,7 @@ onBeforeUnmount(() => {
 .map-stage__glow {
   position: absolute;
   z-index: 1;
-  width: 260px;
+  width: min(260px, 100%);
   height: 260px;
   border-radius: 999px;
   filter: blur(80px);

@@ -188,13 +188,19 @@ body {
     width: 100% !important;
   }
 
+  /* Element Plus gives the content flex: 1 (a zero flex basis).
+     A full-width label can therefore share a line with a zero-width field. */
   .el-form:not(.el-form--label-top) .el-form-item {
-    flex-wrap: wrap;
+    display: block;
+    min-width: 0;
   }
 
   .el-form:not(.el-form--label-top) .el-form-item__label {
     width: 100% !important;
     max-width: none !important;
+    height: auto;
+    justify-content: flex-start;
+    white-space: normal;
     text-align: left;
     line-height: 1.4;
     padding: 0 0 6px !important;
@@ -221,7 +227,179 @@ body {
     overflow: auto;
   }
 
-  .el-button + .el-button {
-    margin-left: 8px;
+  /* Element Plus uses a 646px two-month table (756px with shortcuts). */
+  .el-popper.el-picker__popper:has(.el-date-range-picker) {
+    position: fixed !important;
+    inset: 50% auto auto 50% !important;
+    transform: translate(-50%, -50%) !important;
+  }
+
+  .el-picker__popper:has(.el-date-range-picker) .el-popper__arrow {
+    display: none;
+  }
+
+  .el-picker__popper .el-picker-panel.el-date-range-picker {
+    width: min(364px, calc(100vw - 24px));
+    max-height: min(680px, 75vh);
+    max-height: min(680px, 75dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .el-date-range-picker .el-picker-panel__body-wrapper .el-picker-panel__body {
+    min-width: 0;
+    margin-left: 0;
+  }
+
+  .el-date-range-picker .el-date-range-picker__content {
+    display: block;
+    width: 100%;
+    padding: 10px;
+    border: none;
+  }
+
+  .el-date-range-picker .el-picker-panel__sidebar {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    border-right: 0;
+  }
+
+  .el-date-range-picker .el-picker-panel__shortcut {
+    width: auto;
+    min-height: 40px;
+  }
+
+  /* These rows already space their children with gap. */
+  :is(.page-actions, .header-actions, .actions, .toolbar-actions, .toolbar-filters,
+      .filter-actions, .action-buttons, .quick-import-actions) > .el-button + .el-button {
+    margin-left: 0;
+  }
+}
+
+/* Opt in only for flat tables. Keep the same row slots and button handlers. */
+@media (max-width: 768px) {
+  .el-table.mobile-records,
+  .el-table.mobile-records :is(.el-table__body, .el-scrollbar__view, .el-table__empty-block) {
+    display: block;
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  .mobile-records :is(colgroup, .el-table__header-wrapper, thead),
+  .mobile-records .el-table__cell::before,
+  .mobile-records .el-table__cell::after {
+    display: none;
+  }
+
+  .el-table.mobile-records .el-table__empty-block {
+    display: flex;
+  }
+
+  /* Expose the original sort controls in monitoring views. */
+  .mobile-records.mobile-sortable :is(.el-table__header-wrapper, .el-table__header, thead, thead tr) {
+    display: block;
+    width: 100% !important;
+  }
+
+  .el-table.mobile-records.mobile-sortable thead tr {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .mobile-records.mobile-sortable th.is-sortable {
+    flex: 1 0 auto;
+    text-align: center;
+  }
+
+  .mobile-records.mobile-sortable th:not(.is-sortable) {
+    display: none;
+  }
+
+  .mobile-records tbody { display: block; }
+
+  .el-table.mobile-records .el-table__row {
+    display: block;
+    padding: 8px 10px;
+    border-bottom: 6px solid var(--el-fill-color-light);
+  }
+
+  :is(.content, .mobile-main, .el-dialog) .el-table.mobile-records .el-table__row td.el-table__cell {
+    display: grid;
+    grid-template-columns: minmax(62px, 31%) minmax(0, 1fr);
+    overflow-wrap: anywhere;
+    align-items: center;
+    position: static;
+    padding: 6px 0;
+    border: none;
+    gap: 8px;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .el-table.mobile-records .el-table__row td.el-table__cell::before {
+    content: var(--mobile-label);
+    display: block;
+    color: var(--el-text-color-regular);
+    line-height: 1.5;
+    font-size: 13px;
+  }
+
+  .el-table.mobile-records .el-table__row td.el-table__cell .cell {
+    min-width: 0;
+    padding: 0;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    word-break: normal;
+  }
+
+  .el-table.mobile-records .cell .el-button {
+    white-space: normal;
+    line-height: 1.4;
+    max-width: 100%;
+    height: auto;
+    min-height: 38px;
+    margin: 2px 4px 2px 0;
+  }
+
+  .el-table.mobile-records .cell .el-button > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .el-pagination .btn-prev,
+  .el-pagination .btn-next,
+  .el-pagination .el-pager li {
+    min-width: 32px;
+    min-height: 36px;
+  }
+
+  .el-pagination .el-pager {
+    flex-wrap: wrap;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .el-message-box__message, .el-message-box__message p { overflow-wrap: anywhere; }
+
+  .el-dialog.is-fullscreen > .el-dialog__body {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .el-dialog.is-fullscreen {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    height: 100dvh;
   }
 }

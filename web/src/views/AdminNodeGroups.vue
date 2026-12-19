@@ -243,6 +243,7 @@
     </div>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="dialogVisible"
       :title="isEdit ? '编辑分组' : '创建分组'"
       :width="isMobile ? 'calc(100vw - 24px)' : '520px'"
@@ -361,6 +362,7 @@
     </el-dialog>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="nodesDialogVisible"
       title="管理分组节点"
       :width="isMobile ? 'calc(100vw - 24px)' : '760px'"
@@ -380,7 +382,23 @@
           </div>
         </div>
 
+        <div v-if="isMobile" class="group-node-picker">
+          <el-input v-model="nodeSearch" placeholder="搜索节点名称或地址" clearable />
+          <span>已选 {{ selectedNodeIds.length }} 个节点</span>
+          <el-checkbox-group v-model="selectedNodeIds" aria-label="分组节点">
+            <el-checkbox
+              v-for="item in visibleNodes"
+              :key="item.key"
+              :value="item.key"
+              :disabled="item.disabled"
+            >
+              {{ item.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+          <span v-if="!visibleNodes.length">{{ nodeSearch ? '无匹配节点' : '暂无可用节点' }}</span>
+        </div>
         <el-transfer
+          v-else
           v-model="selectedNodeIds"
           :data="transferData"
           :titles="['可用节点', '已选节点']"
@@ -404,6 +422,7 @@
     </el-dialog>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="detailDialogVisible"
       title="分组详情"
       :width="isMobile ? 'calc(100vw - 24px)' : '680px'"
@@ -463,7 +482,8 @@
               size="small"
               border
               stripe
-              class="group-nodes-table"
+              class="group-nodes-table mobile-records"
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 prop="name"
@@ -504,6 +524,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -668,19 +689,14 @@ const getGroupHint = (group) => {
 
 const filterNodes = (query, item) => item.label.toLowerCase().includes(query.toLowerCase())
 
+const nodeSearch = ref('')
+const visibleNodes = computed(() => transferData.value.filter(item => filterNodes(nodeSearch.value.trim(), item)))
+
 const fetchGroups = async () => {
   try {
     await groupStore.fetchGroupsWithStats()
   } catch (e) {
     ElMessage.error(e.message || '获取分组列表失败')
-  }
-}
-
-const fetchAllNodes = async () => {
-  try {
-    await nodeStore.fetchNodes({ limit: 1000 })
-  } catch (e) {
-    console.error('获取节点列表失败:', e)
   }
 }
 
@@ -778,18 +794,23 @@ const handleGroupCommand = (command, group) => {
   }
 }
 
-const manageNodes = async (group) => {
-  currentGroup.value = group
-  await fetchAllNodes()
+let groupRequest = 0
 
+const manageNodes = async (group) => {
+  const request = ++groupRequest
   try {
+    const result = await nodeStore.fetchNodes({ limit: 1000 })
+    if (!result || request !== groupRequest) return
     const nodes = await groupStore.fetchGroupNodes(group.id)
+    if (request !== groupRequest) return
+    currentGroup.value = group
     selectedNodeIds.value = nodes.map((node) => node.id)
   } catch (e) {
     ElMessage.error(e?.message || '加载分组节点失败，请稍后重试')
     return
   }
 
+  nodeSearch.value = ''
   nodesDialogVisible.value = true
 }
 
@@ -808,14 +829,16 @@ const saveGroupNodes = async () => {
 }
 
 const viewGroupDetail = async (group) => {
-  currentGroup.value = group
+  const request = ++groupRequest
   try {
     const nodes = await groupStore.fetchGroupNodes(group.id)
+    if (request !== groupRequest) return
+    currentGroup.value = group
     groupNodes.value = nodes
+    detailDialogVisible.value = true
   } catch (e) {
-    groupNodes.value = []
+    if (request === groupRequest) ElMessage.error(e?.message || '加载分组详情失败')
   }
-  detailDialogVisible.value = true
 }
 
 onMounted(fetchGroups)
@@ -983,9 +1006,31 @@ onMounted(fetchGroups)
     width: 100%;
   }
 
-  .group-nodes-table {
-    min-width: 560px;
+  .nodes-dialog-summary .stack-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    overflow-wrap: anywhere;
   }
+
+  .nodes-dialog-summary .stack-label { flex-shrink: 0; color: var(--el-text-color-secondary); }
+  .group-node-picker {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .group-node-picker .el-checkbox {
+    display: flex;
+    height: auto;
+    min-height: 44px;
+    margin: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+
+  .group-node-picker :deep(.el-checkbox__label) { min-width: 0; }
 }
 
 /* ── dark mode ── */

@@ -329,10 +329,10 @@ onBeforeUnmount(() => loginWidget?.destroyed?.())
   background: rgba(9, 165, 104, 0.16);
 }
 
-@media (max-width: 350px) {
+@media (max-width: 370px) {
   .wecom-frame {
-    margin: -28px -21px -66px;
-    transform: scale(0.86);
+    margin: -32px -26px -70px;
+    transform: scale(0.82);
   }
 }
 

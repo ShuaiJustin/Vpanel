@@ -397,4 +397,18 @@ onMounted(() => {
 :global(.dark) .pause-details {
   background: var(--color-border-light);
 }
+@media (max-width: 768px) {
+  .pause-details {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .pause-content .action-btn {
+    min-height: 44px;
+  }
+
+  .pause-card :deep(.el-card__body) {
+    min-height: 0;
+  }
+}
 </style>

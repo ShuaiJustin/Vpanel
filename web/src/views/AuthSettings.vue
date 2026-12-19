@@ -723,13 +723,13 @@ onMounted(loadSettings)
 
   .provider-nav {
     flex-direction: row;
-    overflow-x: auto;
-    scrollbar-width: thin;
+    flex-wrap: wrap;
   }
 
   .provider-nav-item {
-    width: auto;
-    min-width: max-content;
+    flex: 1 1 104px;
+    min-width: 0;
+    min-height: 42px;
   }
 }
 </style>

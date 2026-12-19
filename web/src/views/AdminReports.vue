@@ -217,7 +217,7 @@
             </div>
 
             <div class="table-wrap">
-              <el-table :data="paymentFailureReport.recent" size="small" empty-text="近期没有异常记录">
+              <el-table class="mobile-records" :data="paymentFailureReport.recent" size="small" empty-text="近期没有异常记录" :cell-style="mobileCellStyle">
                 <el-table-column prop="order_no" label="订单号" min-width="150" />
                 <el-table-column label="渠道" width="85">
                   <template #default="{ row }">{{ paymentMethodLabels[row.method] || row.method }}</template>
@@ -292,8 +292,10 @@
           class="table-wrap"
         >
           <el-table
+            class="mobile-records"
             :data="pauseStats.abuse_patterns"
             size="small"
+            :cell-style="mobileCellStyle"
           >
             <el-table-column prop="user_id" label="用户 ID" width="100" />
             <el-table-column prop="pause_count" label="暂停次数" width="100" />
@@ -319,6 +321,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'

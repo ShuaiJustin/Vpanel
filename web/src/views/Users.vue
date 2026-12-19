@@ -249,6 +249,7 @@
     </div>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="dialogVisible"
       :title="dialogType === 'add' ? '添加用户' : '编辑用户'"
       :width="isMobile ? 'calc(100vw - 24px)' : '520px'"
@@ -333,11 +334,12 @@
     </el-dialog>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="loginHistoryVisible"
       :title="`登录历史 - ${loginHistoryUser?.username || ''}`"
       :width="isMobile ? 'calc(100vw - 24px)' : '680px'"
     >
-      <el-table v-loading="loginHistoryLoading" :data="loginHistoryItems" border stripe empty-text="暂无登录记录">
+      <el-table class="mobile-records" v-loading="loginHistoryLoading" :data="loginHistoryItems" border stripe empty-text="暂无登录记录" :cell-style="mobileCellStyle">
         <el-table-column prop="ip" label="IP 地址" width="150" />
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
@@ -346,7 +348,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="user_agent" label="客户端" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="user_agent" label="客户端" min-width="200" :show-overflow-tooltip="!isMobile" />
         <el-table-column label="时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
         </el-table-column>
@@ -363,6 +365,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -613,7 +616,8 @@ const handleSaveUser = async () => {
     return
   }
 
-  await userFormRef.value.validate()
+  const valid = await userFormRef.value.validate().catch(() => false)
+  if (!valid) return
 
   saving.value = true
   try {

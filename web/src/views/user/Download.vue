@@ -265,6 +265,7 @@
     <!-- 教程对话框 -->
     <el-dialog
       v-model="tutorialVisible"
+      :append-to-body="isMobile"
       :title="`${currentClient?.name} 使用教程`"
       :width="isMobile ? '100%' : '800px'"
       :fullscreen="isMobile"
@@ -272,6 +273,7 @@
     >
       <div
         v-if="currentClient"
+        ref="tutorialContent"
         class="tutorial-content"
       >
         <!-- 教程步骤 -->
@@ -352,14 +354,14 @@
         <div class="tutorial-actions">
           <el-button 
             v-if="tutorialStep > 0"
-            @click="tutorialStep--"
+            @click="changeTutorialStep(-1)"
           >
             上一步
           </el-button>
           <el-button 
             v-if="tutorialStep < TOTAL_TUTORIAL_STEPS - 1"
             type="primary"
-            @click="tutorialStep++"
+            @click="changeTutorialStep(1)"
           >
             下一步
           </el-button>
@@ -377,7 +379,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useViewport } from '@/composables/useViewport'
@@ -422,6 +424,13 @@ const selectedPlatform = ref('windows')
 const activeTip = ref(['1'])
 const tutorialVisible = ref(false)
 const tutorialStep = ref(0)
+const tutorialContent = ref(null)
+
+async function changeTutorialStep(delta) {
+  tutorialStep.value += delta
+  await nextTick()
+  tutorialContent.value?.scrollIntoView({ block: 'start' })
+}
 const currentClient = ref(null)
 const subscriptionUnavailableMessage = ref('')
 const noNodes = ref(false)
@@ -2353,12 +2362,57 @@ onMounted(() => {
     margin-left: 0;
   }
 
+  .platform-tabs :deep(.el-radio-group) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(114px, 1fr));
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .platform-tabs :deep(.el-radio-button .el-radio-button__inner) {
+    width: 100%;
+    justify-content: center;
+    min-height: 42px;
+    padding-inline: 6px;
+    border: 1px solid var(--el-border-color);
+    border-radius: 8px;
+    box-shadow: none;
+  }
+
+  .mirror-toggle .el-checkbox {
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+  }
+
+  .mirror-toggle :deep(.el-checkbox__label),
+  .tutorial-content {
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+  }
+
   .clients-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .client-card {
     padding: 20px;
+  }
+
+  .client-info {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .client-actions .el-button,
+  .tutorial-actions .el-button,
+  .quick-start-actions .el-button {
+    margin-left: 0;
+    min-height: 44px;
+    height: auto;
+    padding-inline: 6px;
+    white-space: normal;
+    line-height: 1.45;
   }
 
   .client-actions {
@@ -2371,8 +2425,14 @@ onMounted(() => {
   }
 
   .subscription-inline__actions {
+    flex-wrap: wrap;
     width: 100%;
     justify-content: flex-start;
+  }
+
+  .tutorial-content :deep(.el-step__title) {
+    font-size: 13px;
+    line-height: 1.6;
   }
 
   .tutorial-step-content {

@@ -101,12 +101,16 @@
         <el-button-group>
           <el-button
             :type="viewMode === 'card' ? 'primary' : 'default'"
+            aria-label="节点卡片视图"
+            :aria-pressed="viewMode === 'card'"
             @click="viewMode = 'card'"
           >
             <el-icon><Grid /></el-icon>
           </el-button>
           <el-button
             :type="viewMode === 'list' ? 'primary' : 'default'"
+            aria-label="节点列表视图"
+            :aria-pressed="viewMode === 'list'"
             @click="viewMode = 'list'"
           >
             <el-icon><List /></el-icon>
@@ -188,8 +192,9 @@
     <el-table
       v-else
       :data="filteredNodes"
-      class="nodes-table"
+      class="nodes-table mobile-records"
       table-layout="auto"
+      :cell-style="mobileCellStyle"
     >
       <el-table-column label="节点信息" min-width="320">
         <template #default="{ row }">
@@ -264,7 +269,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="90" fixed="right">
+      <el-table-column label="操作" width="90" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
           <el-button
             link
@@ -282,6 +287,8 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import { ref, reactive, computed, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -306,6 +313,8 @@ import {
   getProtocolDisplayName,
 } from "@/composables/useNodePresentation";
 import { extractErrorMessage, getNoEntitlementMessage, isNoEntitlementError } from "@/utils/entitlement";
+
+const { isMobile } = useViewport()
 
 const router = useRouter();
 const nodesStore = usePortalNodesStore();

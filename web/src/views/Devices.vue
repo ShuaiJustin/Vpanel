@@ -118,7 +118,7 @@
         </div>
       </template>
 
-      <el-table v-loading="historyLoading" :data="ipHistory" border>
+      <el-table class="mobile-records" v-loading="historyLoading" :data="ipHistory" border :cell-style="mobileCellStyle">
         <el-table-column prop="ip" label="IP 地址" width="150" />
         <el-table-column prop="country" label="国家/地区" width="120">
           <template #default="scope">
@@ -136,7 +136,7 @@
           v-model:current-page="historyPage"
           v-model:page-size="historyPageSize"
           :page-sizes="[10, 20, 50]"
-          layout="total, sizes, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
           :total="historyTotal"
           @size-change="fetchIPHistory"
           @current-change="fetchIPHistory"
@@ -161,10 +161,12 @@
       />
 
       <el-table
+        class="mobile-records"
         v-else
         v-loading="subscriptionLoading"
         :data="subscriptionAccessList"
         border
+        :cell-style="mobileCellStyle"
       >
         <el-table-column prop="ip" label="IP 地址" width="150" />
         <el-table-column prop="country" label="国家/地区" width="140">
@@ -183,6 +185,8 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -196,6 +200,8 @@ import {
   Warning,
 } from "@element-plus/icons-vue";
 import api from "@/api/index";
+
+const { isMobile } = useViewport()
 
 // 设备数据
 const loading = ref(false);
@@ -702,5 +708,18 @@ onUnmounted(() => {
 
 .text-warning {
   color: var(--el-color-warning) !important;
+}
+
+@media (max-width: 768px) {
+  .devices-container { padding: 12px; }
+  .quota-info { gap: 12px; }
+  .quota-value, .quota-divider { font-size: 24px; }
+  .card-header, .device-ip { flex-wrap: wrap; }
+  .device-info { flex-direction: column; align-items: stretch; gap: 12px; }
+  .device-details { min-width: 0; overflow-wrap: anywhere; }
+  .device-icon { display: none; }
+  .device-actions .el-button { min-height: 42px; width: 100%; }
+  .device-agent, .device-time, .device-location { align-items: baseline; }
+  .device-details .el-icon { flex-shrink: 0; }
 }
 </style>

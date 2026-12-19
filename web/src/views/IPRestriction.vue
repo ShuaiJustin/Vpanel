@@ -135,9 +135,11 @@
           </template>
           <div class="table-shell">
             <el-table
+              class="mobile-records"
               v-loading="statsLoading"
               :data="stats.countryStats"
               border
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 prop="country"
@@ -396,10 +398,12 @@
         
         <div class="table-shell">
           <el-table
+            class="mobile-records"
             v-loading="whitelistLoading"
             :data="paginatedWhitelist"
             border
             style="width: 100%"
+            :cell-style="mobileCellStyle"
           >
             <el-table-column
               prop="displayIp"
@@ -457,7 +461,7 @@
             v-model:current-page="whitelistPage"
             v-model:page-size="whitelistPageSize"
             :page-sizes="[10, 20, 50, 100]"
-            layout="total, sizes, prev, pager, next"
+            :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
             :total="whitelistDisplayTotal"
           />
         </div>
@@ -490,10 +494,12 @@
         
         <div class="table-shell">
           <el-table
+            class="mobile-records"
             v-loading="blacklistLoading"
             :data="paginatedBlacklist"
             border
             style="width: 100%"
+            :cell-style="mobileCellStyle"
           >
             <el-table-column
               prop="displayIp"
@@ -553,7 +559,7 @@
             v-model:current-page="blacklistPage"
             v-model:page-size="blacklistPageSize"
             :page-sizes="[10, 20, 50, 100]"
-            layout="total, sizes, prev, pager, next"
+            :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
             :total="blacklistDisplayTotal"
           />
         </div>
@@ -587,10 +593,12 @@
         
         <div class="table-shell">
           <el-table
+            class="mobile-records"
             v-loading="onlineLoading"
             :data="filteredOnlineIPs"
             border
             style="width: 100%"
+            :cell-style="mobileCellStyle"
           >
             <el-table-column
               prop="username"
@@ -683,10 +691,12 @@
         
         <div class="table-shell">
           <el-table
+            class="mobile-records"
             v-loading="historyLoading"
             :data="ipHistory"
             border
             style="width: 100%"
+            :cell-style="mobileCellStyle"
           >
             <el-table-column
               prop="username"
@@ -740,7 +750,7 @@
             v-model:current-page="historyPage"
             v-model:page-size="historyPageSize"
             :page-sizes="[10, 20, 50, 100]"
-            layout="total, sizes, prev, pager, next"
+            :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
             :total="historyTotal"
             @size-change="fetchIPHistory"
             @current-change="fetchIPHistory"
@@ -750,7 +760,8 @@
     </el-tabs>
 
     <!-- 添加/编辑白名单对话框 -->
-    <el-dialog 
+    <el-dialog
+      :append-to-body="isMobile"
       v-model="whitelistDialogVisible"
       title="添加白名单"
       :width="dialogWidth"
@@ -829,6 +840,7 @@
     
     <!-- 批量导入白名单对话框 -->
     <el-dialog
+      :append-to-body="isMobile"
       v-model="importWhitelistDialogVisible"
       title="批量导入白名单"
       :width="dialogWidth"
@@ -868,7 +880,8 @@
     </el-dialog>
     
     <!-- 添加/编辑黑名单对话框 -->
-    <el-dialog 
+    <el-dialog
+      :append-to-body="isMobile"
       v-model="blacklistDialogVisible"
       title="添加黑名单"
       :width="dialogWidth"
@@ -927,6 +940,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'

@@ -1000,7 +1000,6 @@ html.dark .el-table tr.log-row-error.el-table__row > td {
   color: var(--admin-text-muted, var(--color-text-secondary)) !important;
 }
 
-.dark .tab-item:hover,
 .dark .tab-item.active {
   color: var(--color-primary) !important;
 }

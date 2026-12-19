@@ -126,10 +126,12 @@
         <el-form
           :inline="!isMobile"
           class="trial-search-form"
+          @submit.prevent="searchUserTrial"
         >
           <el-form-item label="用户ID">
             <el-input
               v-model="searchUserId"
+              inputmode="numeric"
               placeholder="输入用户ID"
               clearable
             />
@@ -138,7 +140,7 @@
             <el-button
               type="primary"
               :loading="searching"
-              @click="searchUserTrial"
+              native-type="submit"
             >
               查询
             </el-button>
@@ -180,6 +182,7 @@
     </div>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="grantDialogVisible"
       title="授予试用"
       :width="isMobile ? 'calc(100vw - 24px)' : '420px'"
@@ -209,7 +212,6 @@
             :min="1"
             :max="365"
           />
-          <span class="form-unit">天</span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -227,6 +229,7 @@
     </el-dialog>
 
     <el-dialog
+      :append-to-body="isMobile"
       v-model="configDialogVisible"
       title="编辑试用配置"
       :width="isMobile ? 'calc(100vw - 24px)' : '460px'"
@@ -335,13 +338,15 @@ const refreshAll = async () => {
 }
 
 const searchUserTrial = async () => {
-  if (!searchUserId.value) {
-    ElMessage.warning('请输入用户ID')
+  if (searching.value) return
+  const id = searchUserId.value.trim()
+  if (!/^[1-9]\d*$/.test(id)) {
+    ElMessage.warning('请输入有效的用户ID')
     return
   }
   searching.value = true
   try {
-    const response = await api.get(`/admin/trials/user/${searchUserId.value}`)
+    const response = await api.get(`/admin/trials/user/${id}`)
     searchResult.value = response?.trial || null
   } catch (error) {
     if (error.status === 404) searchResult.value = null
@@ -403,7 +408,8 @@ const saveConfig = async () => {
 }
 
 const submitGrant = async () => {
-  await grantFormRef.value.validate()
+  const valid = await grantFormRef.value.validate().catch(() => false)
+  if (!valid) return
   granting.value = true
   try {
     await api.post('/admin/trials/grant', { user_id: grantForm.user_id, duration: grantForm.duration })
@@ -493,6 +499,17 @@ onMounted(() => {
 @media (max-width: 768px) {
   .admin-trials-page {
     padding: 12px;
+  }
+
+  .trial-search-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 8px;
+  }
+
+  .trial-search-form .el-button {
+    min-width: 72px;
   }
 
   .overview-strip {

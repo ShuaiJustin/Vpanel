@@ -325,9 +325,11 @@
             class="table-shell"
           >
             <el-table
+              class="mobile-records"
               :data="topUsers"
               size="small"
               style="width: 100%"
+              :cell-style="mobileCellStyle"
             >
               <el-table-column
                 prop="user_id"
@@ -642,6 +644,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

@@ -122,9 +122,12 @@
       </template>
 
       <el-table
+        class="mobile-records"
+        v-if="loading || orders.length"
         v-loading="loading"
         :data="orders"
         border
+        :cell-style="mobileCellStyle"
       >
         <el-table-column
           prop="order_no"
@@ -173,7 +176,7 @@
           prop="payment_no"
           label="外部流水号"
           min-width="180"
-          show-overflow-tooltip
+          :show-overflow-tooltip="!isMobile"
         />
         <el-table-column
           prop="created_at"
@@ -205,7 +208,7 @@
           v-model:page-size="pagination.pageSize"
           :total="pagination.total"
           :page-sizes="[10, 20, 50]"
-          layout="total, sizes, prev, pager, next"
+          :layout="isMobile ? 'total, prev, next' : 'total, sizes, prev, pager, next'"
           @size-change="handleSizeChange"
           @current-change="handlePageChange"
         />
@@ -216,11 +219,15 @@
 </template>
 
 <script setup>
+import { useViewport } from '@/composables/useViewport'
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { balanceApi } from '@/api'
 import { extractErrorMessage } from '@/utils/entitlement'
+
+const { isMobile } = useViewport()
 
 const loading = ref(false)
 const orders = ref([])

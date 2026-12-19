@@ -239,7 +239,7 @@
                 </div>
               </template>
               <div class="protocol-list">
-                <el-table :data="protocolStats" border style="width: 100%">
+                <el-table class="mobile-records" :data="protocolStats" border style="width: 100%" :cell-style="mobileCellStyle">
                   <el-table-column prop="protocol" label="协议类型">
                     <template #default="scope">
                       <span class="protocol-tag" :class="scope.row.protocol">{{
@@ -316,6 +316,7 @@
 </template>
 
 <script setup>
+import { mobileCellStyle } from '@/utils/mobileTable'
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { ElMessage } from "element-plus";

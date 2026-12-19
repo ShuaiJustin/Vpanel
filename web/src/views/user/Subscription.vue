@@ -1,7 +1,7 @@
 <template>
   <div class="subscription-page">
     <!-- 页面标题 -->
-    <div class="page-header">
+    <div class="subscription-heading">
       <h1 class="page-title">
         订阅管理
       </h1>
@@ -697,7 +697,7 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 
-.page-header {
+.subscription-heading {
   margin-bottom: 24px;
 }
 
@@ -722,6 +722,7 @@ onBeforeUnmount(() => {
 
 /* 订阅操作区域 */
 .subscription-actions {
+  row-gap: 16px;
   margin-bottom: 20px;
 }
 
@@ -902,8 +903,44 @@ onBeforeUnmount(() => {
     align-items: flex-start;
   }
 
+  .subscription-heading {
+    margin-bottom: 16px;
+  }
+
+  .subscription-heading .page-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .page-subtitle, .page-hint {
+    color: var(--el-text-color-regular);
+  }
+
+  .status-card :deep(.el-card__body) {
+    min-height: 0;
+  }
+
+  .status-content {
+    min-width: 0;
+  }
+
+  .action-buttons {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
   .action-buttons > .el-button {
+    margin: 0;
+    min-height: 44px;
     width: 100%;
+  }
+
+  .action-buttons :deep(.el-icon) {
+    margin-right: 6px;
   }
 
   .selector-label {
@@ -933,7 +970,19 @@ onBeforeUnmount(() => {
     width: 100%; height: auto; min-height: 44px; margin: 0; white-space: normal;
     padding: 10px 6px; border-radius: 8px; line-height: 1.4; font-size: 14px;
   }
-  .format-selector :deep(.el-radio-button__inner) { border-left: var(--el-border); }
+  .format-selector :deep(.el-radio-button) {
+    display: flex;
+    align-self: stretch;
+    min-width: 0;
+  }
+  .format-selector :deep(.el-radio-button .el-radio-button__inner) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-left: var(--el-border);
+    border-radius: 8px;
+    box-shadow: none;
+  }
 }
 
 </style>

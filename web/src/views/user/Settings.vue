@@ -1335,6 +1335,12 @@ onMounted(async () => {
 
   .session-item {
     flex-direction: column;
+    align-items: stretch;
+    overflow-wrap: anywhere;
+  }
+
+  .session-ip {
+    flex-wrap: wrap;
   }
 
   .account-actions .el-button {
