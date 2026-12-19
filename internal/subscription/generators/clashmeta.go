@@ -12,7 +12,7 @@ import (
 
 // ClashMetaGenerator generates subscription content in Clash Meta (Mihomo) YAML format.
 // This format extends Clash with additional features like Reality, XTLS, etc.
-type ClashMetaGenerator struct{}
+type ClashMetaGenerator struct{ routes map[int64]mobileRoute }
 
 // NewClashMetaGenerator creates a new Clash Meta format generator.
 func NewClashMetaGenerator() *ClashMetaGenerator {
@@ -54,6 +54,33 @@ func (g *ClashMetaGenerator) Generate(proxies []*repository.Proxy, options *Gene
 	}
 
 	var proxyNames []string
+
+	// Keep the original VLESS entries below as fallback, with the same names and domains.
+	for _, p := range proxies {
+		if p == nil || normalizeProtocolName(p.Protocol) != ProtocolVLESS {
+			continue
+		}
+		r, ok := g.routes[p.ID]
+		if !ok {
+			continue
+		}
+		info := ExtractProxyInfo(p)
+		if r.link(p, info) == "" {
+			continue
+		}
+		name := strings.TrimSuffix(info.Name, "-vless")
+		item := map[string]any{"type": r.Protocol, "server": r.Server, "port": r.Port, "password": r.Password, "sni": r.Server, "alpn": []string{"h3"}, "udp": true}
+		if r.Protocol == "tuic" {
+			name += "-TUIC"
+			item["uuid"] = r.UUID
+			item["congestion-controller"] = "bbr"
+		} else {
+			name += "-Hysteria2"
+		}
+		item["name"] = name
+		config.Proxies = append(config.Proxies, item)
+		proxyNames = append(proxyNames, name)
+	}
 
 	for _, info := range ExtractProxyInfos(proxies) {
 		var clashProxy map[string]interface{}

@@ -78,6 +78,7 @@ func (r *proxyRepository) List(ctx context.Context, limit, offset int) ([]*Proxy
 	result := r.getDB(ctx).
 		Preload("User").
 		Preload("Trial").
+		Order("id ASC").
 		Limit(limit).
 		Offset(offset).
 		Find(&proxies)

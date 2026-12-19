@@ -1025,8 +1025,11 @@ func (s *Service) ensureAutoProvisionedProxyOnNode(ctx context.Context, userID, 
 		return nil, err
 	}
 
-	for _, proxyModel := range enabledOnly(existing) {
-		if proxyModel.NodeID != nil && *proxyModel.NodeID == nodeID {
+	for _, proxyModel := range existing {
+		if proxyModel != nil && proxyModel.NodeID != nil && *proxyModel.NodeID == nodeID {
+			if !proxyModel.Enabled {
+				return nil, nil
+			}
 			return proxyModel, nil
 		}
 	}
@@ -1047,8 +1050,11 @@ func (s *Service) ensureAutoProvisionedProxyOnNodeWithSync(ctx context.Context, 
 		return nil, err
 	}
 
-	for _, proxyModel := range enabledOnly(existing) {
-		if proxyModel.NodeID != nil && *proxyModel.NodeID == nodeID {
+	for _, proxyModel := range existing {
+		if proxyModel != nil && proxyModel.NodeID != nil && *proxyModel.NodeID == nodeID {
+			if !proxyModel.Enabled {
+				return nil, nil
+			}
 			return proxyModel, nil
 		}
 	}

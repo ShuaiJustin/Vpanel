@@ -29,17 +29,34 @@ type mobileRoute struct {
 // WithRoutesFile leaves the ordinary subscription intact if the optional file
 // is absent or invalid. A new generator is created per request.
 func (g *ShadowrocketGenerator) WithRoutesFile(path string, userID int64) *ShadowrocketGenerator {
-	data, err := os.ReadFile(path)
-	var routes map[int64]mobileRoute
-	if err == nil && json.Unmarshal(data, &routes) == nil {
+	g.routes = loadRoutes(userID, path)
+	return g
+}
+
+// The first file takes precedence. Never reuse routes across users.
+func loadRoutes(userID int64, paths ...string) map[int64]mobileRoute {
+	out := make(map[int64]mobileRoute)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		var routes map[int64]mobileRoute
+		if err != nil || json.Unmarshal(data, &routes) != nil {
+			continue
+		}
 		for id, r := range routes {
-			if r.UserID != userID {
-				delete(routes, id)
+			if _, exists := out[id]; !exists && r.UserID == userID {
+				out[id] = r
 			}
 		}
-		g.routes = routes
 	}
-	return g
+	return out
+}
+
+func (g *ShadowrocketGenerator) LoadRoutes(userID int64, paths ...string) {
+	g.routes = loadRoutes(userID, paths...)
+}
+
+func (g *ClashMetaGenerator) LoadRoutes(userID int64, paths ...string) {
+	g.routes = loadRoutes(userID, paths...)
 }
 
 func (r mobileRoute) link(p *repository.Proxy, info *ProxyInfo) string {

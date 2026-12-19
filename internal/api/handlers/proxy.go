@@ -150,23 +150,25 @@ func (h *ProxyHandler) queueNodeConfigSync(ctx context.Context, nodeID *int64, s
 }
 
 type ProxyResponse struct {
-	ID            int64          `json:"id"`
-	UserID        int64          `json:"user_id"`
-	NodeID        *int64         `json:"node_id,omitempty"` // 节点 ID
-	Name          string         `json:"name"`
-	Protocol      string         `json:"protocol"`
-	Port          int            `json:"port"`
-	Host          string         `json:"host,omitempty"`
-	Listen        string         `json:"listen,omitempty"`
-	Settings      map[string]any `json:"settings,omitempty"`
-	Enabled       bool           `json:"enabled"`
-	Remark        string         `json:"remark,omitempty"`
-	ExpiresAt     *string        `json:"expires_at,omitempty"`
-	ExpirySource  string         `json:"expiry_source,omitempty"`
-	TrafficLimit  int64          `json:"traffic_limit"`
-	TrafficSource string         `json:"traffic_limit_source,omitempty"`
-	CreatedAt     string         `json:"created_at"`
-	UpdatedAt     string         `json:"updated_at"`
+	Health        string          `json:"health,omitempty"`
+	Probe         *protocolSample `json:"probe,omitempty"`
+	ID            int64           `json:"id"`
+	UserID        int64           `json:"user_id"`
+	NodeID        *int64          `json:"node_id,omitempty"` // 节点 ID
+	Name          string          `json:"name"`
+	Protocol      string          `json:"protocol"`
+	Port          int             `json:"port"`
+	Host          string          `json:"host,omitempty"`
+	Listen        string          `json:"listen,omitempty"`
+	Settings      map[string]any  `json:"settings,omitempty"`
+	Enabled       bool            `json:"enabled"`
+	Remark        string          `json:"remark,omitempty"`
+	ExpiresAt     *string         `json:"expires_at,omitempty"`
+	ExpirySource  string          `json:"expiry_source,omitempty"`
+	TrafficLimit  int64           `json:"traffic_limit"`
+	TrafficSource string          `json:"traffic_limit_source,omitempty"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
 }
 
 // getUserFromContext extracts user information from the gin context.
@@ -245,9 +247,25 @@ func (h *ProxyHandler) List(c *gin.Context) {
 		}
 	}
 	ctx = context.WithValue(ctx, proxyListDataKey{}, listData)
+	var report map[int64]protocolSample
+	if isAdmin {
+		report = protocolReport()
+	}
+	now := time.Now()
 	response := make([]ProxyResponse, len(proxies))
 	for i, p := range proxies {
 		response[i] = h.buildProxyResponseForRole(ctx, p, isAdmin)
+		if isAdmin {
+			var n *repository.Node
+			if p.NodeID != nil {
+				n = listData.nodes[*p.NodeID]
+			}
+			sample := report[p.ID]
+			if sample.CheckedAt.Before(p.UpdatedAt) {
+				sample = protocolSample{}
+			}
+			response[i].applyHealth(n, sample, now)
+		}
 	}
 
 	c.JSON(http.StatusOK, response)

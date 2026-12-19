@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 	"v/internal/database/repository"
 )
 
@@ -33,6 +34,27 @@ func TestShadowrocketPrivateRoutes(t *testing.T) {
 		data, err := json.Marshal(map[int64]mobileRoute{4: r})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(file, data, 0600))
+		meta := NewClashMetaGenerator()
+		for _, user := range []int64{2, 7} {
+			meta.LoadRoutes(user, file+".missing", file)
+			raw, err := meta.Generate([]*repository.Proxy{nil, p}, nil)
+			require.NoError(t, err)
+			var config ClashMetaConfig
+			require.NoError(t, yaml.Unmarshal(raw, &config))
+			if user == 2 {
+				require.Len(t, config.Proxies, 2)
+				require.Equal(t, proto, config.Proxies[0]["type"])
+				require.Equal(t, p.Host, config.Proxies[0]["server"])
+				require.Equal(t, r.Password, config.Proxies[0]["password"])
+				require.Equal(t, "vless", config.Proxies[1]["type"])
+				require.Equal(t, p.Host, config.Proxies[1]["server"])
+				require.Equal(t, "fallback", config.ProxyGroups[2].Type)
+				require.Len(t, config.ProxyGroups[2].Proxies, 2)
+			} else {
+				require.Len(t, config.Proxies, 1)
+				require.NotContains(t, string(raw), r.Password)
+			}
+		}
 		lines := read(2)
 		require.Len(t, lines, 2)
 		require.Equal(t, original[0], lines[1])

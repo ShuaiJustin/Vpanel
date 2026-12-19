@@ -171,3 +171,42 @@ func TestNewRuntimeReconciler_DefaultsInterval(t *testing.T) {
 		t.Fatal("expected default reconciler interval to be set")
 	}
 }
+
+func TestRuntimeAddsOnlyMissingPaidNode(t *testing.T) {
+	svc, db := setupTestService(t)
+	r := NewRuntimeReconciler(nil, svc, repository.NewProxyRepository(db), repository.NewNodeRepository(db), logger.NewNopLogger())
+	u := createTestUser(t, db, "paid")
+	end := time.Now().Add(time.Hour)
+	u.ExpiresAt = &end
+	if err := db.Save(u).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"existing", "missing", "disabled", "unhealthy"} {
+		n := createTestNode(t, db, name)
+		n.Protocols = `["vless"]`
+		if name == "unhealthy" {
+			n.Status = repository.NodeStatusUnhealthy
+		}
+		if err := db.Save(n).Error; err != nil {
+			t.Fatal(err)
+		}
+		if name == "existing" || name == "disabled" {
+			p := createNodeProxy(t, db, n.ID, name, 23000)
+			p.UserID = u.ID
+			p.Remark = "auto provisioned"
+			p.Enabled = name != "disabled"
+			if err := db.Save(p).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := r.RunOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rows []repository.Proxy
+	if err := db.Find(&rows).Error; err != nil || len(rows) != 3 {
+		t.Fatalf("expected three assignments incl. disabled, got %d: %v", len(rows), err)
+	}
+}

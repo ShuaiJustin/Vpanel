@@ -169,9 +169,17 @@ func (r *RuntimeReconciler) RunOnce(ctx context.Context) (*RuntimeReconcileStats
 		stats.DeletedMissingNode = len(missingNodeProxyIDs)
 	}
 
+	var available []*repository.Node
+	if r.nodeRepo != nil && r.entitlementService.canAutoProvisionDefaultProxy() {
+		available, err = r.nodeRepo.GetAvailable(ctx)
+		if err != nil {
+			return stats, err
+		}
+	}
 	for userID := range userIDs {
 		stats.EvaluatedUsers++
-		if _, err := r.entitlementService.EvaluateExistingAccess(ctx, userID); err != nil {
+		state, err := r.entitlementService.EvaluateExistingAccess(ctx, userID)
+		if err != nil {
 			if pkgerrors.IsForbidden(err) {
 				stats.ForbiddenUsersDetected++
 				continue
@@ -180,6 +188,12 @@ func (r *RuntimeReconciler) RunOnce(ctx context.Context) (*RuntimeReconcileStats
 				logger.Err(err),
 				logger.UserID(userID),
 			)
+			continue
+		}
+		if state.HasActiveSubscription && state.User.Role == "user" && len(available) > 0 {
+			if err := r.fillMissing(ctx, userID, available); err != nil {
+				r.logger.Warn("failed to reconcile subscription nodes", logger.UserID(userID), logger.Err(err))
+			}
 		}
 	}
 
@@ -249,4 +263,43 @@ func (r *RuntimeReconciler) scanStaleProxyState(ctx context.Context) (map[int64]
 	}
 
 	return userIDs, missingNodeProxyIDs, scanned, nil
+}
+
+// Only extend existing auto-managed paid accounts. A disabled binding is intentional.
+func (r *RuntimeReconciler) fillMissing(ctx context.Context, userID int64, nodes []*repository.Node) error {
+	svc := r.entitlementService
+	if pause, err := svc.activePause(ctx, userID); err != nil || pause != nil {
+		return err
+	}
+	proxies, err := r.proxyRepo.GetByUserID(ctx, userID, 10000, 0)
+	if err != nil {
+		return err
+	}
+	managed := false
+	occupied := map[int64]bool{}
+	for _, p := range proxies {
+		if p.NodeID != nil {
+			occupied[*p.NodeID] = true
+			managed = managed || (p.Enabled && isAutoProvisionedProxy(p))
+		}
+	}
+	if !managed {
+		return nil
+	}
+	for _, n := range nodes {
+		if !nodeReadyForUserTraffic(n) || occupied[n.ID] || n.SyncStatus != repository.NodeSyncStatusSynced {
+			continue
+		}
+		existing, err := r.proxyRepo.GetByNodeID(ctx, n.ID)
+		if err != nil {
+			return err
+		}
+		if len(sharedOnly(enabledOnly(existing))) > 0 {
+			continue
+		}
+		if _, err := svc.ensureAutoProvisionedProxyOnNode(ctx, userID, n.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

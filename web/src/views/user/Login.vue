@@ -6,7 +6,7 @@
           用户登录
         </h1>
         <p class="login-subtitle">
-          欢迎回来，请登录您的账户
+          {{ route.query.expired === '1' ? '登录已过期，请重新登录后继续' : '欢迎回来，请登录您的账户' }}
         </p>
       </div>
 

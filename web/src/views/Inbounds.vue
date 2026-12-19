@@ -8,7 +8,7 @@
                 代理服务
               </div>
               <div class="page-subtitle">
-                更清晰地查看协议、节点、有效期和分享信息
+                每 5 分钟从面板发起代理请求，显示请求总耗时。超过 12 分钟的结果标为过期。
               </div>
             </div>
             <div class="header-actions">
@@ -37,19 +37,19 @@
           <div class="overview-strip">
             <div class="overview-card">
               <span class="overview-label">当前匹配</span>
-              <strong class="overview-value">{{ filteredInbounds.length }}</strong>
+              <strong class="overview-value">{{ loading || loadFailed ? "—" : filteredInbounds.length }}</strong>
             </div>
             <div class="overview-card">
-              <span class="overview-label">运行中</span>
-              <strong class="overview-value is-success">{{ enabledInboundCount }}</strong>
+              <span class="overview-label">实测正常</span>
+              <strong class="overview-value is-success">{{ loading || loadFailed ? "—" : healthyCount }}</strong>
             </div>
             <div class="overview-card">
-              <span class="overview-label">已停止</span>
-              <strong class="overview-value is-danger">{{ disabledInboundCount }}</strong>
+              <span class="overview-label">需要关注</span>
+              <strong class="overview-value is-danger">{{ loading || loadFailed ? "—" : attentionCount }}</strong>
             </div>
             <div class="overview-card">
-              <span class="overview-label">总记录</span>
-              <strong class="overview-value">{{ total }}</strong>
+              <span class="overview-label">已停用</span>
+              <strong class="overview-value">{{ loading || loadFailed ? "—" : disabledInboundCount }}</strong>
             </div>
           </div>
 
@@ -113,25 +113,18 @@
                 clearable
                 placeholder="运行状态"
               >
-                <el-option
-                  label="运行中"
-                  value="enabled"
-                />
-                <el-option
-                  label="已停止"
-                  value="disabled"
-                />
+                <el-option v-for="(name,key) in healthLabels" :key="key" :value="key" :label="name" />
               </el-select>
               <el-button @click="resetFilters">
                 重置
               </el-button>
-              <el-button @click="loadInbounds">
+              <el-button @click="refreshAll">
                 刷新
               </el-button>
             </div>
             <div class="toolbar-actions">
               <span class="toolbar-summary">
-                匹配 {{ filteredInbounds.length }} 条，已选 {{ selectedInboundIds.length }} 条
+                共 {{ loading || loadFailed ? "—" : total }} 条，已选 {{ selectedInboundIds.length }} 条
               </span>
               <el-button
                 class="toolbar-batch-btn toolbar-batch-btn--success"
@@ -222,6 +215,7 @@
       </template>
     </el-dialog>
 
+    <el-alert v-if="loadFailed" type="error" :closable="false" title="代理列表加载失败，请刷新重试" />
     <el-table
       ref="inboundsTableRef"
       v-loading="loading"
@@ -230,7 +224,7 @@
       stripe
       class="inbounds-table"
       row-key="id"
-      :empty-text="filteredInbounds.length ? '当前页暂无数据' : (hasActiveFilters ? '暂无匹配的代理服务' : '暂无代理服务')"
+      :empty-text="loading ? '加载中…' : loadFailed ? '数据暂不可用' : filteredInbounds.length ? '当前页暂无数据' : (hasActiveFilters ? '暂无匹配的代理服务' : '暂无代理服务')"
       @selection-change="handleSelectionChange"
     >
       <el-table-column
@@ -241,7 +235,7 @@
       />
       <el-table-column
         label="代理服务"
-        min-width="320"
+        :min-width="compact ? 220 : 300"
       >
         <template #default="{ row }">
           <div class="service-cell">
@@ -263,6 +257,7 @@
                 双栈 IPv6
               </el-tag>
               <span>端口：{{ row.port || '-' }}</span>
+              <el-tag v-if="row.probe?.primary" size="small" type="info">{{ primaryLabel(row) }}</el-tag>
               <el-tag size="small" :type="getInboundOwnerTagType(row)" effect="plain">
                 {{ getInboundOwnerLabel(row) }}
               </el-tag>
@@ -341,9 +336,11 @@
             </div>
             <div class="detail-item detail-item--status">
               <span class="detail-label">运行状态</span>
-              <span :class="['status-tag', row.enable ? 'running' : 'stopped']">
-                {{ row.enable ? '运行中' : '已停止' }}
-              </span>
+              <el-tag :type="healthType(row)">{{ healthLabels[healthOf(row)] }}</el-tag>
+            </div>
+            <div v-if="row.probe" class="probe-report">
+              <span v-for="line in probeLines(row)" :key="line">{{ line }}</span>
+              <small>检测于 {{ formatDateTime(row.probe.checked_at) }}</small>
             </div>
             <div
               v-if="row.traffic_limit_source_label"
@@ -363,10 +360,11 @@
 
       <el-table-column
         label="操作"
-        width="190"
+        width="196"
         align="right"
       >
         <template #default="{ row }">
+          <div class="action-owner">{{ getInboundNodeLabel(row) }} · #{{ row.id }}</div>
           <div class="operation-btns">
             <el-button
               size="small"
@@ -427,7 +425,7 @@
         v-model:current-page="currentPage"
         v-model:page-size="pageSize"
         :page-sizes="[10, 20, 50, 100]"
-        layout="total, sizes, prev, pager, next, jumper"
+        :layout="compact ? 'prev, pager, next' : 'total, sizes, prev, pager, next, jumper'" :pager-count="5"
         :total="filteredInbounds.length"
         @size-change="handleSizeChange"
         @current-change="handleCurrentChange"
@@ -1236,7 +1234,7 @@
 <script setup>
 import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import InboundConfigPreviewDialog from '@/components/InboundConfigPreviewDialog.vue'
-import { ref, reactive, onMounted, computed, nextTick, watch } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Delete, MoreFilled, Setting } from '@element-plus/icons-vue'
@@ -1255,6 +1253,33 @@ const canViewSystem = computed(() => userStore.can('system:read'))
 
 // 数据表格
 const loading = ref(false)
+const loadFailed = ref(false)
+const compact = ref(window.innerWidth <= 900)
+const resizeList = () => { compact.value = window.innerWidth <= 900 }
+const clock = ref(Date.now())
+let clockTimer
+const healthLabels = { healthy: '实测正常', partial: '部分线路异常', failed: '协议检测失败', node_down: '节点异常', pending: '待同步', stale: '检测过期', unknown: '未检测', disabled: '已停用' }
+const healthOf = row => {
+  if (!row.enable) return 'disabled'
+  if (row.probe && clock.value - Date.parse(row.probe.checked_at) > 720000) return 'stale'
+  return row.health || 'unknown'
+}
+const healthType = row => ({ healthy: 'success', failed: 'danger', node_down: 'danger', partial: 'warning', pending: 'warning' }[healthOf(row)] || 'info')
+const primaryLabel = row => row.probe?.primary === 'tuic' ? 'TUIC' : 'Hysteria2'
+const probeLines = row => {
+  const values = row.probe?.samples || {}
+  const lines = []
+  for (const [prefix, label] of [['v', 'VLESS'], ['q', primaryLabel(row)]]) {
+    const timings = [4,6].filter(f => values[prefix+f] != null).map(f => {
+      const ms = values[prefix+f]
+      return 'IPv' + f + ' ' + (ms < 0 ? '失败' : ms + ' ms')
+    })
+    if (timings.length) lines.push(label + ' · ' + timings.join(' / '))
+  }
+  return lines
+}
+const refreshAll = () => Promise.all([loadInbounds(), canViewSystem.value && loadNodes()])
+
 const inbounds = ref([])
 const nodeList = ref([])  // 节点列表
 const certificates = ref([])
@@ -1620,7 +1645,7 @@ const getNodeAddressByID = nodeID => {
   const node = nodesByID.value.get(String(nodeID))
   return normalizeShareHost(node?.access_domain || node?.address)
 }
-const getInboundName = (row = {}) => normalizeStringValue(row.remark || row.name) || `代理 #${row.id ?? '-'}`
+const getInboundName = (row = {}) => normalizeStringValue(isAutoProvisionedInbound(row) ? row.name : (row.remark || row.name)) || `代理 #${row.id ?? '-'}`
 const isAutoProvisionedInbound = (row = {}) => {
   const remark = normalizeStringValue(row.remark).toLowerCase()
   return remark === 'auto provisioned' || remark === 'auto-provisioned'
@@ -1663,7 +1688,6 @@ const mapInboundRow = (proxy = {}) => {
 
   return {
     ...proxy,
-    remark: getInboundName(proxy),
     protocol: normalizeProtocol(proxy.protocol),
     enable: proxy.enabled ?? proxy.enable ?? false,
     clientCount: getInboundClientCount(proxy),
@@ -1699,13 +1723,7 @@ const filteredInbounds = computed(() => {
       return false
     }
 
-    if (filters.status === 'enabled' && !row.enable) {
-      return false
-    }
-
-    if (filters.status === 'disabled' && row.enable) {
-      return false
-    }
+    if (filters.status && filters.status !== healthOf(row)) return false
 
     if (!keyword) {
       return true
@@ -1720,7 +1738,7 @@ const filteredInbounds = computed(() => {
       row.created_at_display,
       row.expires_at_display,
       String(row.port ?? ''),
-      row.enable ? '运行中' : '已停止'
+      healthLabels[healthOf(row)], row.probe?.primary
     ]
 
     return searchable.some((item) => String(item || '').toLowerCase().includes(keyword))
@@ -1730,8 +1748,9 @@ const paginatedInbounds = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredInbounds.value.slice(start, start + pageSize.value)
 })
-const enabledInboundCount = computed(() => filteredInbounds.value.filter((item) => item.enable).length)
-const disabledInboundCount = computed(() => filteredInbounds.value.length - enabledInboundCount.value)
+const healthyCount = computed(() => filteredInbounds.value.filter(row => healthOf(row) === 'healthy').length)
+const disabledInboundCount = computed(() => filteredInbounds.value.filter(row => !row.enable).length)
+const attentionCount = computed(() => filteredInbounds.value.length - healthyCount.value - disabledInboundCount.value)
 const hasActiveFilters = computed(() => Boolean(
   normalizeStringValue(filters.keyword) || filters.nodeId || filters.owner || filters.protocol || filters.status
 ))
@@ -1971,8 +1990,8 @@ const syncTableSelection = async () => {
     return
   }
 
-  inboundsTableRef.value.clearSelection()
   const selectedIds = new Set(selectedInboundIds.value.map((id) => String(id)))
+  inboundsTableRef.value.clearSelection()
 
   paginatedInbounds.value.forEach((row) => {
     if (selectedIds.has(String(row.id))) {
@@ -2083,7 +2102,18 @@ const consumeRoutePreset = async () => {
 }
 
 // 初始化
+onUnmounted(() => {
+  window.removeEventListener('resize', resizeList)
+  clearInterval(clockTimer)
+})
 onMounted(() => {
+  window.addEventListener('resize', resizeList)
+  clockTimer = setInterval(() => {
+    clock.value = Date.now()
+    if (document.visibilityState === 'visible' && !loading.value && !selectedInboundIds.value.length && !addInboundDialogVisible.value && !batchLoading.value) {
+      refreshAll()
+    }
+  }, 60000)
   loadInbounds()
   if (canViewSystem.value) {
     loadNodes()
@@ -2096,7 +2126,7 @@ watch(() => [route.query.create, route.query.tls_domain], () => {
   consumeRoutePreset()
 }, { immediate: true })
 
-watch(() => [filters.keyword, filters.protocol, filters.status], async () => {
+watch(() => [filters.keyword, filters.nodeId, filters.owner, filters.protocol, filters.status], async () => {
   currentPage.value = 1
   await clearSelectionState()
 })
@@ -2189,12 +2219,12 @@ const loadInbounds = async () => {
   try {
     const allRows = []
     // Keep the full list for rich search and cross-page batch actions; use fewer requests.
-    const pageLimit = 1000
+    const pageLimit = 500
     let expectedTotal = 0
     let offset = 0
-    let requestCount = 0
+    loadFailed.value = false
 
-    while (requestCount < 10) {
+    while (true) {
       const response = await api.get('/proxies', {
         params: {
           limit: pageLimit,
@@ -2212,7 +2242,6 @@ const loadInbounds = async () => {
       }
 
       allRows.push(...list)
-      requestCount += 1
 
       if (Array.isArray(data)) {
         if (list.length < pageLimit) {
@@ -2240,6 +2269,8 @@ const loadInbounds = async () => {
       node_id: p.node_id ?? null,
       settings: p.settings || {},
       enabled: p.enabled,
+      health: p.health,
+      probe: p.probe,
       clientCount: p.clientCount ?? p.client_count ?? 0,
       created_at: p.created_at,
       traffic_limit: p.traffic_limit || 0,
@@ -2252,8 +2283,7 @@ const loadInbounds = async () => {
       inbounds.value.some((row) => String(row.id) === String(id))
     )
   } catch (error) {
-    console.error('Failed to load inbounds:', error)
-    ElMessage.error('加载入站列表失败')
+    loadFailed.value = !error?.silent
     inbounds.value = []
     total.value = 0
     await clearSelectionState()
@@ -2753,7 +2783,7 @@ const editInbound = async (row) => {
 // 切换状态
 const toggleStatus = (row) => {
   const action = row.enable ? '停止' : '启动'
-  ElMessageBox.confirm(`确定要${action}入站 "${row.remark}" 吗?`, '提示', {
+  ElMessageBox.confirm(`确定要${action}代理 #${row.id}（${getInboundNodeLabel(row)} · ${row.port}） 吗?`, '提示', {
     confirmButtonText: '确定',
     cancelButtonText: '取消',
     type: 'warning'
@@ -2763,9 +2793,11 @@ const toggleStatus = (row) => {
       const result = unwrapApiData(response)
       if (typeof result?.enabled === 'boolean') {
         row.enable = result.enabled
+        row.health = result.enabled ? 'pending' : 'disabled'
+        row.probe = null
         ElMessage.success(`${action}代理成功`)
         if (row.node_id) {
-          loadNodes()
+          refreshAll()
         }
       } else {
         ElMessage.error(result?.message || `${action}代理失败`)
@@ -2781,7 +2813,7 @@ const toggleStatus = (row) => {
 
 // 删除入站
 const deleteInbound = (row) => {
-  ElMessageBox.confirm(`确定要删除入站 "${row.remark}" 吗?`, '警告', {
+  ElMessageBox.confirm(`确定要删除代理 #${row.id}（${getInboundNodeLabel(row)} · ${row.port}） 吗?`, '警告', {
     confirmButtonText: '确定',
     cancelButtonText: '取消',
     type: 'warning'
@@ -2877,7 +2909,7 @@ const getLocalGeneratedLink = (row) => {
         const alpn = getSettingString(settings, 'alpn')
         const vmessConfig = {
           v: '2',
-          ps: row.remark || '',
+          ps: getInboundName(row) || '',
           add: fallbackServer,
           port: String(port ?? ''),
           id: settings.uuid,
@@ -2929,7 +2961,7 @@ const getLocalGeneratedLink = (row) => {
         const fp = getSettingString(settings, 'fp', 'fingerprint')
         if (fp) params.set('fp', fp)
         if (settings.allowInsecure === true) params.set('allowInsecure', '1')
-        link = `vless://${settings.uuid}@${linkHost}:${port}?${params.toString()}#${encodeURIComponent(row.remark)}`
+        link = `vless://${settings.uuid}@${linkHost}:${port}?${params.toString()}#${encodeURIComponent(getInboundName(row))}`
       }
       break;
     case 'trojan':
@@ -2966,7 +2998,7 @@ const getLocalGeneratedLink = (row) => {
         const fp = getSettingString(settings, 'fp', 'fingerprint')
         if (fp) params.set('fp', fp)
         if (settings.allowInsecure === true) params.set('allowInsecure', '1')
-        link = `trojan://${encodeURIComponent(password)}@${linkHost}:${port}?${params.toString()}#${encodeURIComponent(row.remark)}`
+        link = `trojan://${encodeURIComponent(password)}@${linkHost}:${port}?${params.toString()}#${encodeURIComponent(getInboundName(row))}`
       }
       break;
     case 'shadowsocks':
@@ -2977,11 +3009,11 @@ const getLocalGeneratedLink = (row) => {
         }
         const method = getSettingString(settings, 'method') || 'aes-256-gcm'
         const userinfo = encodeBase64UTF8(`${method}:${settings.password}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-        link = `ss://${userinfo}@${linkHost}:${port}#${encodeURIComponent(row.remark)}`
+        link = `ss://${userinfo}@${linkHost}:${port}#${encodeURIComponent(getInboundName(row))}`
       }
       break;
     default:
-      link = `${protocol}://${linkHost}:${port}#${encodeURIComponent(row.remark)}`
+      link = `${protocol}://${linkHost}:${port}#${encodeURIComponent(getInboundName(row))}`
   }
   
   return link
@@ -3826,5 +3858,24 @@ const downloadQrCode = async () => {
     justify-content: center;
     overflow-x: auto;
   }
+}
+
+.probe-report { display: grid; gap: 4px; color: var(--el-text-color-regular); font-size: 12px; overflow-wrap: anywhere; }
+.probe-report small, .action-owner { color: var(--el-text-color-secondary); font-size: 12px; }
+.action-owner { margin-bottom: 8px; }
+@media (max-width: 900px) {
+  .inbounds-page :deep(.admin-sticky-chrome) { position: static !important; }
+  .inbounds-page :deep(.inbounds-table .el-table__header-wrapper) { display:none; }
+  .inbounds-page :deep(.inbounds-table .el-table__body), .inbounds-page :deep(.inbounds-table tbody) {display:block; width:100% !important;}
+  .inbounds-page :deep(.inbounds-table tr) {display:block; position:relative; border-bottom:8px solid var(--el-bg-color-page);}
+  .inbounds-page :deep(.inbounds-table td.el-table__cell) {display:block; width:100% !important; padding:0; border-right:0;}
+  .inbounds-page :deep(.inbounds-table td.el-table-column--selection) {position:absolute; right:0; top:0; width:46px !important; z-index:1;}
+  .service-cell__header {padding-right:36px;}
+  .detail-item {flex-direction:row; justify-content:space-between; flex-wrap:wrap;}
+  .header-actions, .toolbar-actions {display:flex;flex-wrap:wrap;}
+  .toolbar-summary {width:100%;}
+  .toolbar-actions .el-button {margin:0; padding:0 8px !important;}
+  .operation-btns .el-button {min-height:40px;min-width:44px;}
+  .action-owner {text-align:left;}
 }
 </style>

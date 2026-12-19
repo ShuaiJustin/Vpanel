@@ -253,12 +253,20 @@ func (d *Database) AutoMigrate() error {
 		return err
 	}
 
+	// Drop the legacy reverse association before rebuilding indexes.
+	if err := repairTrialReference(d.db); err != nil {
+		return err
+	}
+
 	// Only run GORM auto migrations
 	// SQL migrations are disabled for PostgreSQL compatibility
 	if err := d.db.AutoMigrate(AllModels()...); err != nil {
 		return err
 	}
 
+	if err := repairBalanceMethods(d.db); err != nil {
+		return err
+	}
 	if err := seedHelpArticles(d.db); err != nil {
 		return err
 	}

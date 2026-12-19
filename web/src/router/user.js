@@ -436,7 +436,8 @@ export function userRouteGuard(to, from, next) {
   
   // 已登录用户访问登录/注册页面，跳转到用户仪表板（带邮箱验证令牌时放行以便完成验证）
   const isVerifyEmailLink = to.name === 'UserLogin' && Boolean(to.query?.verify_email_token)
-  if (to.meta.guest && !isVerifyEmailLink && (isUserAuthenticated || isAdminAuthenticated) && to.path.startsWith('/user/')) {
+  const sessionExpired = to.name === 'UserLogin' && to.query?.expired === '1'
+  if (to.meta.guest && !sessionExpired && !isVerifyEmailLink && (isUserAuthenticated || isAdminAuthenticated) && to.path.startsWith('/user/')) {
     if (isAdminAuthenticated) {
       next(getFirstAccessibleAdminRoute())
       return

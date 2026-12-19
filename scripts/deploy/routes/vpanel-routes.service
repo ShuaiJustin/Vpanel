@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile account routes and verify VLESS and QUIC connectivity
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/vpanel/monitor.py
+TimeoutStartSec=270

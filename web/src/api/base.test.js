@@ -25,7 +25,8 @@ vi.mock('@/utils/requestManager', () => ({
   },
 }))
 
-import { formatApiError, generateErrorId, generateRequestId } from './base'
+import router from '@/router'
+import api, { formatApiError, generateErrorId, generateRequestId } from './base'
 
 describe('request and error ids', () => {
   it('uses REQ prefix for normal request tracing ids', () => {
@@ -151,3 +152,43 @@ describe('token scope isolation', () => {
     localStorage.removeItem('token')
   })
 });
+
+describe('scoped session expiry', () => {
+  const request = url => api.interceptors.request.handlers[0].fulfilled({ url, headers: {} })
+  const reject = config => api.interceptors.response.handlers[0].rejected({ config, response: { status: 401 } }).catch(e => e)
+  beforeEach(() => {
+    vi.clearAllMocks()
+    sessionStorage.clear()
+    localStorage.clear()
+    history.replaceState({}, '', '/admin/inbounds')
+    sessionStorage.token = 'a'
+    localStorage.userToken = 'b'
+  })
+
+  it('preserves the independent portal session and redirects once', async () => {
+    const config = request('/proxies')
+    expect(config.headers.Authorization).toBe('Bearer a')
+    await reject(config)
+    await reject(config)
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith('/user/login?redirect=%2Fadmin%2Finbounds&expired=1')
+    expect(localStorage.userToken).toBe('b')
+    expect(request('/admin/nodes').headers.Authorization).toBeUndefined()
+  })
+
+  it('ignores late responses after login and clears only matching sessions', async () => {
+    const config = request('/proxies')
+    sessionStorage.token = 'new'
+    await reject(config)
+    expect(sessionStorage.token).toBe('new')
+    await reject(request('/portal/profile'))
+    expect(localStorage.userToken).toBeUndefined()
+    expect(router.replace).not.toHaveBeenCalled()
+  })
+
+  it('expires a shared login on both sides', async () => {
+    localStorage.userToken = 'a'
+    await reject(request('/proxies'))
+    expect(localStorage.userToken).toBeUndefined()
+    expect(sessionStorage.token).toBeUndefined()
+  })
+})

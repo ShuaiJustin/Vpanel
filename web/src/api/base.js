@@ -152,20 +152,49 @@ const api = axios.create({
   }
 })
 
+function panelPath() {
+  const path = window.location.pathname
+  return __panelBase && path.startsWith(__panelBase + '/') ? path.slice(__panelBase.length) : path
+}
+
+function storedToken(scope) {
+  const key = scope === 'admin' ? 'token' : 'userToken'
+  return sessionStorage.getItem(key) || localStorage.getItem(key)
+}
+
+function expireSession(config, path) {
+  const bearer = config?.headers?.Authorization
+  const sent = bearer?.startsWith('Bearer ') && bearer.slice(7)
+  if (!sent || !config.authScope || path.endsWith('/login')) return
+  const active = path.startsWith('/admin/') ? 'admin' : path.startsWith('/user/') ? 'user' : null
+  const redirect = active && storedToken(active) === sent
+  // A delayed response must never sign out a newer session or an unrelated account.
+  for (const storage of [sessionStorage, localStorage]) {
+    if (storage.getItem('token') === sent) {
+      for (const key of ['token', 'adminUserInfo', 'adminRole']) storage.removeItem(key)
+    }
+    if (storage.getItem('userToken') === sent) {
+      for (const key of ['userToken', 'userInfo']) storage.removeItem(key)
+    }
+  }
+  if (redirect) {
+    router.replace('/user/login?redirect=' + encodeURIComponent(path) + '&expired=1')
+  }
+}
+
 // 请求拦截器
 api.interceptors.request.use(
   config => {
     // 按当前页面/接口作用域选择鉴权令牌，防止在同浏览器同时登录后台和用户端时 Token 串用
-    const userToken = sessionStorage.getItem('userToken') || localStorage.getItem('userToken')
-    const adminToken = sessionStorage.getItem('token') || localStorage.getItem('token')
-    const reqUrl = String(config.url || '')
-    const currentPath = typeof window !== 'undefined' ? window.location.pathname : ''
-    const isPortalScope = reqUrl.startsWith('/portal') || (currentPath.startsWith('/user') && !reqUrl.startsWith('/admin') && !reqUrl.startsWith('/system'))
-    const isAdminScope = reqUrl.startsWith('/admin') || currentPath.startsWith('/admin')
-    const token = isPortalScope
-      ? (userToken || adminToken)
-      : (isAdminScope ? (adminToken || userToken) : (userToken || adminToken))
-    
+    const url = String(config.url || '')
+    const path = panelPath()
+    const scope = /^\/portal(?:\/|$)/.test(url) ? 'user'
+      : /^\/(admin|system)(?:\/|$)/.test(url) ? 'admin'
+        : path.startsWith('/admin/') ? 'admin'
+          : path.startsWith('/user/') || storedToken('user') ? 'user' : 'admin'
+    config.authScope = scope
+    const token = storedToken(scope)
+
     if (token) {
       config.headers['Authorization'] = `Bearer ${token}`
     }
@@ -211,7 +240,7 @@ api.interceptors.response.use(
     }
     
     const formattedError = formatApiError(error)
-    const currentPathname = typeof window !== 'undefined' ? window.location.pathname : ''
+    const currentPathname = panelPath()
     const isUserPortalEntitlementError = currentPathname.startsWith('/user') && isNoEntitlementError(formattedError)
 
     if (isUserPortalEntitlementError) {
@@ -228,60 +257,7 @@ api.interceptors.response.use(
     
     // 处理特定状态码
     if (error.response?.status === 401) {
-      // 根据当前路径决定清除哪个令牌和跳转到哪个登录页
-      const currentPath = window.location.pathname
-      
-      // 避免在登录页重复跳转和清理
-      const isLoginPage = currentPath.includes('/login')
-      
-      if (!isLoginPage) {
-        if (currentPath.startsWith('/user')) {
-          // 用户门户 - 清除用户令牌，跳转到用户登录页
-          const userToken = sessionStorage.getItem('userToken') || localStorage.getItem('userToken')
-          const adminToken = sessionStorage.getItem('token') || localStorage.getItem('token')
-          sessionStorage.removeItem('userToken')
-          localStorage.removeItem('userToken')
-          sessionStorage.removeItem('userInfo')
-          localStorage.removeItem('userInfo')
-          if (userToken && adminToken && userToken === adminToken) {
-            sessionStorage.removeItem('token')
-            localStorage.removeItem('token')
-            sessionStorage.removeItem('adminUserInfo')
-            localStorage.removeItem('adminUserInfo')
-            sessionStorage.removeItem('adminRole')
-            localStorage.removeItem('adminRole')
-          }
-          
-          // 使用 replace 避免产生历史记录
-          router.replace('/user/login')
-        } else if (currentPath.startsWith('/admin')) {
-          // 管理后台 - 清除管理员令牌，跳转到管理员登录页
-          sessionStorage.removeItem('token')
-          localStorage.removeItem('token')
-          sessionStorage.removeItem('adminRole')
-          localStorage.removeItem('adminRole')
-          sessionStorage.removeItem('adminUserInfo')
-          localStorage.removeItem('adminUserInfo')
-          
-          // 当前没有独立的后台登录页，统一回到用户登录页并保留目标地址
-          router.replace('/user/login?redirect=' + encodeURIComponent(currentPath))
-        } else {
-          // 其他路径 - 默认清除所有令牌，跳转到用户登录页
-          sessionStorage.removeItem('token')
-          localStorage.removeItem('token')
-          sessionStorage.removeItem('userToken')
-          localStorage.removeItem('userToken')
-          sessionStorage.removeItem('adminRole')
-          localStorage.removeItem('adminRole')
-          sessionStorage.removeItem('adminUserInfo')
-          localStorage.removeItem('adminUserInfo')
-          
-          router.replace('/user/login')
-        }
-      }
-      
-      // 401 错误完全静默处理，不显示任何消息，直接返回
-      // 标记为 silent 避免后续处理显示错误
+      expireSession(error.config, currentPathname)
       return Promise.reject({ ...formattedError, silent: true, code: 'UNAUTHORIZED' })
     }
     

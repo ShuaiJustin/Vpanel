@@ -182,7 +182,7 @@ type Proxy struct {
 	// Relations
 	User  *User  `gorm:"foreignKey:UserID"`
 	Node  *Node  `gorm:"foreignKey:NodeID"`
-	Trial *Trial `gorm:"foreignKey:UserID;references:UserID"`
+	Trial *Trial `gorm:"foreignKey:UserID;references:UserID;-:migration"`
 }
 
 // TableName returns the table name for Proxy.
