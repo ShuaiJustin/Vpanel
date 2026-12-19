@@ -38,7 +38,7 @@ func TestNodeStatusNotificationsThrottleByNodeAndStatus(t *testing.T) {
 	svc.lastNodeAlert[nodeAlertKey{1, "degraded"}] = time.Now().Add(-2 * time.Hour)
 	notify(1, "degraded")
 	count(5)
-	svc.lastNodeAlert[nodeAlertKey{1, "degraded"}] = time.Now().Add(-6 * time.Hour)
+	svc.lastNodeAlert[nodeAlertKey{1, "degraded"}] = time.Now().Add(-24 * time.Hour)
 	notify(1, "degraded")
 	svc.lastNodeAlert[nodeAlertKey{1, "unhealthy"}] = time.Now().Add(-time.Hour)
 	notify(1, "unhealthy")
@@ -176,4 +176,40 @@ func TestOutboxCancelsJobsWhenChannelDisabled(t *testing.T) {
 	require.Nil(t, job.DeliveredAt)
 	require.Zero(t, job.Attempts)
 	require.NoError(t, svc.processOutbox(context.Background(), time.Now().Add(time.Hour), func(*deliveryJob) error { t.Fatal("cancelled job retried"); return nil }))
+}
+
+func TestQualityBatchRestartAndUrgentEvents(t *testing.T) {
+	dir := t.TempDir()
+	start := func() *Service {
+		s := NewService(&NotificationConfig{AdminEmail: "admin@example.com", EnabledChannels: map[NotificationChannel]bool{ChannelEmail: true}, EnabledTypes: map[NotificationType]bool{NotificationNodeStatusChange: true}})
+		require.NoError(t, s.ConfigureOutbox(dir))
+		return s
+	}
+	count := func(n int) {
+		files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+		require.NoError(t, err)
+		require.Len(t, files, n)
+	}
+	now := time.Now()
+	rows := []NodeStatusChangeData{{NodeID: 1, NodeName: "Seattle"}, {NodeID: 2, NodeName: "LA"}}
+	s := start()
+	require.NoError(t, s.NotifyQualityBatch(rows, nil, now))
+	count(1)
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	b, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	require.Contains(t, string(b), "Seattle")
+	require.Contains(t, string(b), "LA")
+	s = start()
+	require.NoError(t, s.NotifyQualityBatch(rows, nil, now.Add(23*time.Hour)))
+	count(1)
+	for i, status := range []string{"unhealthy", "online", "unhealthy", "online"} {
+		require.NoError(t, s.NotifyNodeStatusChange(NodeStatusChangeData{NodeID: 3, NewStatus: status, Timestamp: now.Add(time.Duration(i) * time.Minute)}))
+	}
+	count(5)
+	require.NoError(t, s.NotifyQualityBatch(rows, nil, now.Add(24*time.Hour)))
+	count(6)
+	require.NoError(t, s.NotifyQualityBatch(nil, rows, now.Add(25*time.Hour)))
+	require.NoError(t, start().NotifyQualityBatch(nil, rows, now.Add(26*time.Hour)))
+	count(7)
 }

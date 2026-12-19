@@ -30,7 +30,7 @@ func newHealthAlertOutbox(t *testing.T) (*notification.Service, func(int)) {
 	require.NoError(t, svc.ConfigureOutbox(dir))
 	return svc, func(want int) {
 		t.Helper()
-		files, err := os.ReadDir(dir)
+		files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 		require.NoError(t, err)
 		require.Len(t, files, want)
 	}
@@ -343,16 +343,45 @@ func TestSustainedQualityWarningOutbox(t *testing.T) {
 	hc := NewHealthChecker(nil, recoveryNodeRepository{node: n}, nil, nil, nil, logger.NewNopLogger())
 	svc, count := newHealthAlertOutbox(t)
 	hc.SetNotificationService(svc)
-	r := &HealthCheckResult{Status: repository.HealthCheckStatusSuccess}
-	recordTCPProbeQuality(r, 2, 0)
-	hc.handleCheckResult(n, r)
-	hc.handleCheckResult(n, &HealthCheckResult{Status: repository.HealthCheckStatusSuccess})
-	for i := 0; i < 2; i++ {
+	now := time.Now()
+	sample := func(degraded bool) {
+		r := &HealthCheckResult{Status: repository.HealthCheckStatusSuccess, CheckedAt: now, qualitySampled: true}
+		if degraded {
+			recordTCPProbeQuality(r, 2, 0)
+		}
 		hc.handleCheckResult(n, r)
+		hc.flushQuality(now)
+		now = now.Add(30 * time.Second)
+	}
+	for i := 0; i < 20; i++ {
+		sample(true)
+	}
+	sample(false)
+	for i := 0; i < 30; i++ {
+		sample(true)
 	}
 	count(0)
-	hc.handleCheckResult(n, r)
-	hc.handleCheckResult(n, r)
+	sample(true)
+	sample(true)
 	count(1)
+	sample(false)
+	sample(false)
+	count(1)
+	sample(false)
+	sample(false)
+	count(2)
 	require.Equal(t, repository.NodeStatusOnline, n.Status)
+}
+
+func TestIPv6ProbeQuorum(t *testing.T) {
+	for _, tc := range []struct {
+		samples []int
+		ms, bad int
+	}{
+		{[]int{1170, 160, 170}, 170, 1}, {[]int{-1, 1160, 170}, 1160, 2}, {[]int{-1, -1, -1}, -1, 3}, {[]int{150, 160, -1}, 160, 1},
+	} {
+		ms, bad := summarizeIPv6(tc.samples)
+		require.Equal(t, tc.ms, ms)
+		require.Equal(t, tc.bad, bad)
+	}
 }

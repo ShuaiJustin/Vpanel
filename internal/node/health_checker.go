@@ -55,16 +55,17 @@ func DefaultHealthCheckConfig() *HealthCheckConfig {
 
 // HealthCheckResult represents the result of a health check.
 type HealthCheckResult struct {
-	NodeID    int64
-	Status    string // healthy, unhealthy
-	TCPOk     bool
-	APIOk     bool
-	XrayOk    bool
-	Latency   int // milliseconds
-	Message   string
-	CheckedAt time.Time
-	degraded  bool
-	syncGrace bool
+	NodeID         int64
+	Status         string // healthy, unhealthy
+	TCPOk          bool
+	APIOk          bool
+	XrayOk         bool
+	Latency        int // milliseconds
+	Message        string
+	CheckedAt      time.Time
+	degraded       bool
+	qualitySampled bool
+	syncGrace      bool
 }
 
 type certificateHealth struct {
@@ -86,7 +87,7 @@ type HealthChecker struct {
 	notificationSvc *notification.Service
 
 	// State tracking for consecutive failures/successes
-	qualityWarnings      map[int64]int
+	qualityWarnings      map[int64]qualityWindow
 	consecutiveFailures  map[int64]int
 	consecutiveSuccesses map[int64]int
 	stateMu              sync.RWMutex
@@ -150,7 +151,7 @@ func NewHealthChecker(
 		healthCheckRepo:      healthCheckRepo,
 		logger:               log,
 		httpClient:           &http.Client{Timeout: config.Timeout},
-		qualityWarnings:      make(map[int64]int),
+		qualityWarnings:      make(map[int64]qualityWindow),
 		consecutiveFailures:  make(map[int64]int),
 		consecutiveSuccesses: make(map[int64]int),
 		pendingSince:         make(map[int64]time.Time),
@@ -309,6 +310,7 @@ func (hc *HealthChecker) checkAllNodes() {
 	}
 
 	wg.Wait()
+	hc.flushQuality(time.Now())
 
 	// Cleanup old health check records
 	hc.cleanupOldRecords()
@@ -459,17 +461,25 @@ func (hc *HealthChecker) applyNetworkQuality(node *repository.Node, result *Heal
 	var v6probe chan int
 	if v6 != "" {
 		network = "tcp4"
-		v6probe = make(chan int, 1)
-		go func() {
-			start := time.Now()
-			conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp6", net.JoinHostPort(v6, strconv.Itoa(target.Port)))
-			if err != nil {
-				v6probe <- -1
-				return
-			}
-			conn.Close()
-			v6probe <- max(1, int(time.Since(start).Milliseconds()))
-		}()
+		v6probe = make(chan int, 3)
+		for i := 0; i < 3; i++ {
+			go func(delay time.Duration) {
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+					v6probe <- -1
+					return
+				}
+				start := time.Now()
+				conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp6", net.JoinHostPort(v6, strconv.Itoa(target.Port)))
+				if err != nil {
+					v6probe <- -1
+					return
+				}
+				conn.Close()
+				v6probe <- max(1, int(time.Since(start).Milliseconds()))
+			}(time.Duration(i) * 250 * time.Millisecond)
+		}
 	}
 	const samples = 5
 	type sample struct {
@@ -548,20 +558,22 @@ func (hc *HealthChecker) applyNetworkQuality(node *repository.Node, result *Heal
 	}
 	v6Reachable := false
 	if v6probe != nil {
-		ms := <-v6probe
+		ms, bad := summarizeIPv6([]int{<-v6probe, <-v6probe, <-v6probe})
 		v6Reachable = ms > 0
 		if ms < 0 {
 			result.Message += "; IPv6 TCP 探测失败"
 		} else {
 			result.Message += fmt.Sprintf("; IPv6 TCP %dms", ms)
 		}
-		result.degraded = result.degraded || ms < 0 || ms >= 1000
+		result.Message += fmt.Sprintf("（慢或失败 %d/3）", bad)
+		result.degraded = result.degraded || bad >= 2
 		if ms > 0 && failed >= 3 && result.Status == repository.HealthCheckStatusSuccess {
 			result.Message += "; IPv4 异常，IPv6 可用"
 			result.degraded = true
 			result.Latency = ms
 		}
 	}
+	result.qualitySampled = true
 	recordTCPProbeQuality(result, failed, slow)
 	// Concurrent dials can share one DNS lookup. Leave DNS-only outages
 	// to the primary checks and warn separately on persistent resolver issues.
@@ -1088,15 +1100,7 @@ func (hc *HealthChecker) handleCheckResult(node *repository.Node, result *Health
 	defer hc.stateMu.Unlock()
 
 	oldStatus := node.Status
-	if result.degraded && result.Status == repository.HealthCheckStatusSuccess && oldStatus == repository.NodeStatusOnline && !result.syncGrace {
-		hc.qualityWarnings[node.ID]++
-		if hc.qualityWarnings[node.ID] >= 3 {
-			hc.sendStatusChangeNotification(node, oldStatus, "degraded", result.Message)
-		}
-	} else {
-		delete(hc.qualityWarnings, node.ID)
-	}
-
+	hc.observeQuality(node, result)
 	// 总是更新延迟（无论健康检查是否成功）
 	// 延迟反映的是网络连通性，即使服务不健康也应该记录
 	if err := hc.nodeRepo.UpdateMetrics(hc.ctx, node.ID, result.Latency, node.CurrentUsers); err != nil {

@@ -118,6 +118,8 @@ type Service struct {
 	outboxDir     string
 	outboxMu      sync.Mutex
 	outboxOnce    sync.Once
+	qualityMu     sync.Mutex
+	quality       map[int64]qualityNotice
 	nodeAlertMu   sync.Mutex
 	lastNodeAlert map[nodeAlertKey]time.Time
 }
@@ -298,7 +300,7 @@ func (s *Service) NotifyNodeStatusChange(data NodeStatusChangeData) error {
 	// Keep statuses separate so a quality warning never suppresses an outage or recovery.
 	cooldown := time.Hour
 	if data.NewStatus == "degraded" {
-		cooldown = 6 * time.Hour
+		cooldown = 24 * time.Hour
 	}
 	key := nodeAlertKey{nodeID: data.NodeID, status: data.NewStatus}
 	now := time.Now() // Event timestamps may be delayed or supplied by callers.
@@ -309,6 +311,12 @@ func (s *Service) NotifyNodeStatusChange(data NodeStatusChangeData) error {
 	}
 	if s.lastNodeAlert == nil {
 		s.lastNodeAlert = make(map[nodeAlertKey]time.Time)
+	}
+	if data.NewStatus == "online" {
+		delete(s.lastNodeAlert, nodeAlertKey{data.NodeID, "unhealthy"})
+		delete(s.lastNodeAlert, nodeAlertKey{data.NodeID, "offline"})
+	} else if data.NewStatus == "offline" || data.NewStatus == "unhealthy" {
+		delete(s.lastNodeAlert, nodeAlertKey{data.NodeID, "online"})
 	}
 	s.lastNodeAlert[key] = now
 	s.nodeAlertMu.Unlock()
