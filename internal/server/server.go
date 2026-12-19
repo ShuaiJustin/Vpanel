@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -84,7 +85,7 @@ func (s *Server) Start() error {
 
 	// Bind before starting any business schedulers. A duplicate process or an
 	// invalid listen address must fail startup without running background jobs.
-	addr := fmt.Sprintf("%s:%d", s.config.Server.Host, s.config.Server.Port)
+	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.Server.Port))
 	listener, err := prepareListener(s.config, addr)
 	if err != nil {
 		return err

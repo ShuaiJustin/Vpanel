@@ -40,7 +40,7 @@ func TestBuildCutoverInstructionUsesRuntimeEnvNames(t *testing.T) {
 	if got["V_DB_DRIVER"] != "mysql" {
 		t.Fatalf("expected V_DB_DRIVER, got %#v", got)
 	}
-	if got["V_DB_DSN"] != "user:pass@tcp(db:3306)/vpanel" {
+	if got["V_DB_DSN"] != "user:***@tcp(db:3306)/vpanel" {
 		t.Fatalf("expected V_DB_DSN, got %#v", got)
 	}
 	if _, ok := got["V_DATABASE_DRIVER"]; ok {
@@ -175,7 +175,7 @@ func TestValidateMigrationTargetRejectsCurrentSQLiteDatabase(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected migration to current sqlite database to be rejected")
 	}
-	if !strings.Contains(err.Error(), "different") {
+	if !strings.Contains(err.Error(), "运行库相同") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

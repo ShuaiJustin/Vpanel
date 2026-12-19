@@ -44,12 +44,12 @@ type Referral struct {
 
 // InviteStats represents invite statistics.
 type InviteStats struct {
-	TotalInvites        int   `json:"total_invites"`
-	ConvertedInvites    int   `json:"converted_invites"`
+	TotalInvites        int     `json:"total_invites"`
+	ConvertedInvites    int     `json:"converted_invites"`
 	ConversionRate      float64 `json:"conversion_rate"`
-	PendingCommission   int64 `json:"pending_commission"`
-	ConfirmedCommission int64 `json:"confirmed_commission"`
-	TotalCommission     int64 `json:"total_commission"`
+	PendingCommission   int64   `json:"pending_commission"`
+	ConfirmedCommission int64   `json:"confirmed_commission"`
+	TotalCommission     int64   `json:"total_commission"`
 }
 
 // Config holds invite service configuration.
@@ -231,10 +231,8 @@ func (s *Service) SetBaseURL(baseURL string) {
 	if s == nil {
 		return
 	}
+	// Clearing the public URL must also clear cached links to the old host.
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if trimmed == "" {
-		return
-	}
 	s.mu.Lock()
 	if s.config == nil {
 		s.config = &Config{}

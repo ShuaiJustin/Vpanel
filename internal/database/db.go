@@ -946,6 +946,12 @@ func newSlowQueryLogger(threshold time.Duration) *slowQueryLogger {
 	}
 }
 
+// ParamsFilter keeps bound values (including SMTP and other credentials)
+// out of monitoring samples and failed write SQL.
+func (l *slowQueryLogger) ParamsFilter(_ context.Context, query string, _ ...interface{}) (string, []interface{}) {
+	return query, nil
+}
+
 // LogMode implements logger.Interface.
 func (l *slowQueryLogger) LogMode(level logger.LogLevel) logger.Interface {
 	return l

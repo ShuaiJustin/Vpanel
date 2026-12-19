@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -522,4 +523,32 @@ func TestDatabaseAutoMigrate_SharedTrafficTablesAllowSharedUsersWithForeignKeysE
 	}
 
 	_ = db.Close()
+}
+
+func TestSlowQueryLoggingSettingsValuesAreNotLogged(t *testing.T) {
+	ClearSlowQueries()
+	t.Cleanup(ClearSlowQueries)
+	db, err := New(&Config{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "panel.db"), SlowQueryThreshold: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.DB().AutoMigrate(&repository.Setting{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.NewSettingsRepository(db.DB()).SetMultiple(context.Background(), map[string]string{"smtp_password": "dummy-secret-value"}); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, sample := range GetSlowQueries() {
+		if strings.Contains(sample.SQL, "dummy-secret-value") {
+			t.Fatal("secret in slow query log")
+		}
+		if strings.Contains(sample.SQL, "INSERT INTO") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("settings write was not sampled")
+	}
 }

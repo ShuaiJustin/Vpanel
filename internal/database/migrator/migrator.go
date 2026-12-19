@@ -1,27 +1,16 @@
-// Package migrator copies all GORM-managed table rows from a source database
-// to a target database. It's used by the admin "switch database" workflow.
-//
-// Important caveats:
-//   - The migrator runs AutoMigrate on the target before copying, so the
-//     target schema matches what the running binary expects.
-//   - IDs are preserved (we insert rows with their existing primary key) so
-//     foreign keys remain intact. On PostgreSQL the sequence does NOT auto-
-//     advance to match these IDs — we call setval() per table afterwards.
-//   - Migration is one-way and not transactional across tables: if it fails
-//     mid-way the target DB is left in a partial state. Callers should warn
-//     the user and recommend they take a backup first.
-//   - Cutover is manual: after a successful migration the operator must
-//     update their config (V_DB_DRIVER / V_DB_DSN) and restart
-//     the process to start using the target DB. The migrator does NOT
-//     switch the running process.
+// Package migrator copies a consistent snapshot of managed tables into a new
+// database. Schema creation can outlive a failed run (MySQL DDL commits),
+// but all data is copied and checked in one transaction before manual cutover.
 package migrator
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // TableResult is the per-table outcome of a migration.
@@ -39,97 +28,137 @@ type Report struct {
 	TableCount int           `json:"table_count"`
 }
 
-// Migrate copies every model in `models` from src to tgt. The target schema is
-// (re-)applied via AutoMigrate before copying. Returns a per-table report.
-// On the first hard failure that prevents proceeding (target migrate fails),
-// returns an error. Per-table copy errors are recorded in the report but do
-// not abort the rest of the migration.
+// CheckTarget must run before any schema changes. This also rejects alternate
+// connection strings or aliases pointing at the running database.
+func CheckTarget(ctx context.Context, tgt *gorm.DB) error {
+	tables, err := tgt.WithContext(ctx).Migrator().GetTables()
+	if err != nil {
+		return fmt.Errorf("无法检查目标库的表，请核对权限")
+	}
+	for _, name := range tables {
+		if tgt.Dialector.Name() == "sqlite" && strings.HasPrefix(name, "sqlite_") {
+			continue
+		}
+		return fmt.Errorf("目标库已有表，请选择新的空库，原数据未覆盖")
+	}
+	return nil
+}
+
 func Migrate(ctx context.Context, src, tgt *gorm.DB, models []any, batchSize int) (*Report, error) {
-	if src == nil || tgt == nil {
-		return nil, fmt.Errorf("source and target db must be non-nil")
+	if src == nil || tgt == nil || len(models) == 0 {
+		return nil, fmt.Errorf("缺少源库、目标库或迁移表")
 	}
 	if batchSize <= 0 {
 		batchSize = 500
 	}
-
-	// Apply schema on the target. Without this, INSERTs fail because tables
-	// don't exist yet on a fresh target DB.
+	if err := CheckTarget(ctx, tgt); err != nil {
+		return nil, err
+	}
+	// Never log INSERT statements containing account data or credentials.
+	tgt = tgt.Session(&gorm.Session{Context: ctx, Logger: logger.Discard})
 	if err := tgt.AutoMigrate(models...); err != nil {
-		return nil, fmt.Errorf("auto-migrate target: %w", err)
+		return nil, fmt.Errorf("目标库建表失败，请检查数据库兼容性和建表权限")
 	}
-
-	report := &Report{Tables: make([]TableResult, 0, len(models))}
-
-	for _, model := range models {
-		stmt := &gorm.Statement{DB: tgt}
-		if err := stmt.Parse(model); err != nil {
-			report.Tables = append(report.Tables, TableResult{
-				Table: fmt.Sprintf("%T", model),
-				Error: fmt.Sprintf("parse model: %v", err),
-			})
-			continue
-		}
-		table := stmt.Schema.Table
-
-		result := copyTable(ctx, src, tgt, table, batchSize)
-		report.Tables = append(report.Tables, result)
-		report.TotalRows += result.Rows
-		report.TableCount++
+	report := &Report{}
+	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	if src.Dialector.Name() == "sqlite" {
+		opts = &sql.TxOptions{}
 	}
-
-	// PostgreSQL's serial sequences don't advance when we insert explicit IDs,
-	// so the next default-value INSERT after migration would collide. Fix the
-	// sequences. SQLite and MySQL auto-increment automatically track max(id).
-	if tgt.Dialector.Name() == "postgres" {
-		fixPostgresSequences(ctx, tgt, models, report)
+	err := src.WithContext(ctx).Transaction(func(snapshot *gorm.DB) error {
+		return tgt.Transaction(func(tx *gorm.DB) error {
+			seen := map[string]bool{}
+			for _, model := range models {
+				stmt := &gorm.Statement{DB: tx}
+				if err := stmt.Parse(model); err != nil {
+					return fmt.Errorf("无法读取表结构")
+				}
+				table := stmt.Schema.Table
+				if seen[table] {
+					continue
+				}
+				seen[table] = true
+				count, err := copyTable(snapshot, tx, table, batchSize)
+				if err != nil {
+					return fmt.Errorf("%s 复制失败，%w", table, err)
+				}
+				pk := stmt.Schema.PrioritizedPrimaryField
+				if count > 0 && tx.Dialector.Name() == "postgres" && pk != nil && pk.AutoIncrement {
+					query := fmt.Sprintf("SELECT setval(pg_get_serial_sequence(?, ?), MAX(%s), true) FROM %s", quoteIdent(tx, pk.DBName), quoteIdent(tx, table))
+					if err := tx.Exec(query, table, pk.DBName).Error; err != nil {
+						return fmt.Errorf("%s 自增序列同步失败", table)
+					}
+				}
+				report.Tables = append(report.Tables, TableResult{Table: table, Rows: count, Skipped: count == 0})
+				report.TableCount++
+				report.TotalRows += count
+			}
+			return nil
+		})
+	}, opts)
+	if err != nil {
+		return nil, err
 	}
-
 	return report, nil
 }
 
-func copyTable(ctx context.Context, src, tgt *gorm.DB, table string, batchSize int) TableResult {
-	res := TableResult{Table: table}
-
-	// Pull rows as raw maps to side-step typed struct constraints (and avoid
-	// having to know every concrete model type here).
-	var total int64
-	if err := src.WithContext(ctx).Table(table).Count(&total).Error; err != nil {
-		res.Error = fmt.Sprintf("count source: %v", err)
-		return res
+func copyTable(src, tgt *gorm.DB, table string, batchSize int) (int64, error) {
+	var total, actual int64
+	if err := src.Table(table).Count(&total).Error; err != nil {
+		return 0, fmt.Errorf("无法读取源表行数")
 	}
-	if total == 0 {
-		res.Skipped = true
-		return res
-	}
-
-	// Truncate the target table first so retries are idempotent. If the target
-	// table has no rows yet (fresh migrate) this is a no-op.
-	if err := tgt.WithContext(ctx).Exec("DELETE FROM " + quoteIdent(tgt, table)).Error; err != nil {
-		res.Error = fmt.Sprintf("clear target: %v", err)
-		return res
-	}
-
-	for offset := int64(0); offset < total; offset += int64(batchSize) {
-		var batch []map[string]any
-		if err := src.WithContext(ctx).
-			Table(table).
-			Limit(batchSize).
-			Offset(int(offset)).
-			Find(&batch).Error; err != nil {
-			res.Error = fmt.Sprintf("read batch at offset %d: %v", offset, err)
-			return res
+	if total > 0 {
+		rows, err := src.Table(table).Rows()
+		if err != nil {
+			return 0, fmt.Errorf("无法读取源表")
 		}
-		if len(batch) == 0 {
-			break
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil || len(cols) == 0 {
+			return 0, fmt.Errorf("无法读取源表字段")
 		}
-
-		if err := tgt.WithContext(ctx).Table(table).Create(&batch).Error; err != nil {
-			res.Error = fmt.Sprintf("insert batch at offset %d: %v", offset, err)
-			return res
+		batchSize = min(batchSize, max(1, 30000/len(cols)))
+		batch := make([]map[string]any, 0, batchSize)
+		flush := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			if err := tgt.Table(table).Create(&batch).Error; err != nil {
+				return fmt.Errorf("目标表写入失败，请核对字段类型和约束")
+			}
+			batch = batch[:0]
+			return nil
 		}
-		res.Rows += int64(len(batch))
+		values := make([]any, len(cols))
+		dest := make([]any, len(cols))
+		for i := range values {
+			dest[i] = &values[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return 0, fmt.Errorf("源表记录读取失败")
+			}
+			row := make(map[string]any, len(cols))
+			for i, key := range cols {
+				row[key] = values[i]
+			}
+			batch = append(batch, row)
+			if len(batch) == batchSize {
+				if err := flush(); err != nil {
+					return 0, err
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return 0, fmt.Errorf("源表读取中断")
+		}
+		if err := flush(); err != nil {
+			return 0, err
+		}
 	}
-	return res
+	if err := tgt.Table(table).Count(&actual).Error; err != nil || actual != total {
+		return 0, fmt.Errorf("目标表行数校验未通过")
+	}
+	return actual, nil
 }
 
 // quoteIdent returns a backend-appropriate quoted identifier. SQLite and
@@ -139,24 +168,4 @@ func quoteIdent(db *gorm.DB, name string) string {
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
-// fixPostgresSequences calls setval() on every <table>_id_seq so subsequent
-// default-value INSERTs don't collide with the explicit IDs we copied over.
-// Tables without a serial id column are silently skipped (the query errors
-// and we ignore it).
-func fixPostgresSequences(ctx context.Context, tgt *gorm.DB, models []any, report *Report) {
-	for i := range report.Tables {
-		tr := &report.Tables[i]
-		if tr.Skipped || tr.Error != "" {
-			continue
-		}
-		seq := tr.Table + "_id_seq"
-		// COALESCE handles empty tables; false on the third arg means "next
-		// nextval() returns the value you passed, not value+1".
-		_ = tgt.WithContext(ctx).Exec(fmt.Sprintf(
-			"SELECT setval(%s, COALESCE((SELECT MAX(id) FROM %s), 1), true)",
-			"'"+seq+"'", quoteIdent(tgt, tr.Table),
-		)).Error
-	}
 }

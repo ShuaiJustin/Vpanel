@@ -192,6 +192,7 @@ func (r *Router) Setup() {
 	roleHandler := handlers.NewRoleHandler(r.logger, r.repos.Role).WithAuditService(auditSvc)
 	statsHandler := handlers.NewStatsHandler(r.logger, r.repos, statsCache)
 	settingsHandler := handlers.NewSettingsHandler(r.logger, r.settingsService).
+		WithRuntimePanelConfig(r.config).
 		WithRuntimeDatabaseConfig(r.config.Database.Driver, r.config.Database.DSN, r.config.Database.Path)
 	// Source DB injection so the migration endpoint can read from the
 	// currently-active database.
@@ -262,8 +263,8 @@ func (r *Router) Setup() {
 			if err := r.applyPaymentSettings(paymentService, systemSettings); err != nil {
 				return err
 			}
-			if err := r.applyNotificationSettings(systemSettings); err != nil {
-				return err
+			if r.notificationService != nil {
+				r.notificationService.UpdateConfig(r.buildNotificationConfig(systemSettings))
 			}
 			return r.applyDynamicSystemSettings(systemSettings)
 		}).
@@ -659,7 +660,7 @@ func (r *Router) Setup() {
 			adminSystem := protected.Group("/admin/system")
 			{
 				adminSystem.POST("/runtime-reconcile", authMiddleware.RequirePermission("system:write"), systemHandler.AdminTriggerRuntimeReconcile)
-				adminSystem.POST("/restart-panel", authMiddleware.RequirePermission("system:write"), systemHandler.AdminRestartPanel)
+				adminSystem.POST("/restart-panel", authMiddleware.RequirePermission("system:write"), settingsHandler.CheckRestart(), systemHandler.AdminRestartPanel)
 			}
 
 			// Role routes
@@ -1376,9 +1377,9 @@ func (r *Router) deployPublicURL() string {
 		return ""
 	}
 	if r.settingsService != nil {
-		if systemSettings, err := r.settingsService.GetSystemSettings(context.Background()); err == nil && systemSettings != nil {
-			if publicURL := strings.TrimSpace(systemSettings.PublicURL); publicURL != "" {
-				return publicURL
+		if value, err := r.settingsService.GetAll(context.Background()); err == nil {
+			if url, ok := value["public_url"]; ok {
+				return strings.TrimSpace(url)
 			}
 		}
 	}
@@ -1402,6 +1403,10 @@ func (r *Router) loadStoredNotificationSettings(ctx context.Context) {
 	if err := r.applyNotificationSettings(systemSettings); err != nil {
 		r.logger.Warn("Failed to apply persisted notification settings", logger.Err(err))
 	}
+	// Startup values include overrides from YAML and the settings database.
+	systemSettings.LogLevel = r.config.Log.Level
+	systemSettings.LogRetentionDays = r.config.Log.RetentionDays
+	systemSettings.PublicURL = r.config.Server.PublicURL
 	if err := r.applyDynamicSystemSettings(systemSettings); err != nil {
 		r.logger.Warn("Failed to apply persisted dynamic system settings", logger.Err(err))
 	}
@@ -1434,15 +1439,11 @@ func (r *Router) validateEmailSettings(systemSettings *settings.SystemSettings) 
 	if strings.TrimSpace(systemSettings.SMTPPassword) == "" {
 		return fmt.Errorf("smtp password is required")
 	}
-	if systemSettings.SMTPFrom != "" {
-		if _, err := mail.ParseAddress(systemSettings.SMTPFrom); err != nil {
-			return fmt.Errorf("smtp from address is invalid")
-		}
+	if _, err := mail.ParseAddress(firstNonEmpty(systemSettings.SMTPFrom, systemSettings.SMTPUser)); err != nil {
+		return fmt.Errorf("smtp from address is invalid")
 	}
-	if systemSettings.SMTPAlertEmail != "" {
-		if _, err := mail.ParseAddress(systemSettings.SMTPAlertEmail); err != nil {
-			return fmt.Errorf("alert email is invalid")
-		}
+	if _, err := mail.ParseAddress(firstNonEmpty(systemSettings.SMTPAlertEmail, systemSettings.SMTPUser)); err != nil {
+		return fmt.Errorf("alert email is invalid")
 	}
 
 	return nil
@@ -1467,9 +1468,7 @@ func (r *Router) applyNotificationSettings(systemSettings *settings.SystemSettin
 }
 
 // applyDynamicSystemSettings applies settings that can take effect without
-// restarting the process: log level, log retention window, and process
-// timezone. Other settings (panel port, DB type, etc.) still require restart
-// because they're consumed at process startup.
+// restarting the process, including log level, retention and link builders.
 func (r *Router) applyDynamicSystemSettings(systemSettings *settings.SystemSettings) error {
 	if systemSettings == nil {
 		return nil
@@ -1491,34 +1490,20 @@ func (r *Router) applyDynamicSystemSettings(systemSettings *settings.SystemSetti
 		r.auditService.SetEnabled(systemSettings.EnableOperationLog)
 	}
 
-	if tz := strings.TrimSpace(systemSettings.Timezone); tz != "" {
-		if loc, err := time.LoadLocation(tz); err == nil {
-			time.Local = loc
-			_ = os.Setenv("TZ", tz)
-		} else {
-			r.logger.Warn("invalid timezone in settings, keeping previous",
-				logger.F("timezone", tz),
-				logger.F("error", err),
-			)
-		}
+	// The server configuration and time.Local are read concurrently. Only
+	// startup may change them. Refresh link builders through their setters.
+	publicURL := strings.TrimRight(strings.TrimSpace(systemSettings.PublicURL), "/")
+	if r.config != nil {
+		publicURL = firstNonEmpty(r.config.Server.BaseURL, publicURL)
 	}
-
-	if publicURL := strings.TrimRight(strings.TrimSpace(systemSettings.PublicURL), "/"); publicURL != "" {
-		if r.config != nil {
-			r.config.Server.PublicURL = publicURL
-		}
-		if r.notificationDispatcher != nil {
-			r.notificationDispatcher.WithBaseURL(publicURL)
-		}
-		if r.inviteService != nil {
-			r.inviteService.SetBaseURL(publicURL)
-		}
-		if r.portalAuthHandler != nil {
-			r.portalAuthHandler.SetBaseURL(publicURL)
-		}
+	if r.notificationDispatcher != nil {
+		r.notificationDispatcher.WithBaseURL(publicURL)
 	}
-	if r.notificationService != nil {
-		r.notificationService.UpdateConfig(r.buildNotificationConfig(systemSettings))
+	if r.inviteService != nil {
+		r.inviteService.SetBaseURL(publicURL)
+	}
+	if r.portalAuthHandler != nil {
+		r.portalAuthHandler.SetBaseURL(publicURL)
 	}
 
 	settings.ApplyCloudflareProcessEnv(
@@ -1538,14 +1523,15 @@ func (r *Router) sendTestEmail(systemSettings *settings.SystemSettings, to strin
 		return fmt.Errorf("notification service is unavailable")
 	}
 
-	r.notificationService.UpdateConfig(r.buildNotificationConfig(systemSettings))
+	// Unsaved credentials must never replace the live alert sender.
+	sender := notification.NewService(r.buildNotificationConfig(systemSettings))
 
 	recipient := strings.TrimSpace(firstNonEmpty(to, systemSettings.SMTPAlertEmail, systemSettings.SMTPUser))
 	if recipient == "" {
 		return fmt.Errorf("test email recipient is required")
 	}
 
-	baseURL := r.config.GetBaseURL()
+	baseURL := r.settingsBaseURL(systemSettings)
 	if baseURL == "" && systemSettings != nil {
 		baseURL = strings.TrimSpace(systemSettings.PanelAPIDomain)
 	}
@@ -1556,7 +1542,7 @@ func (r *Router) sendTestEmail(systemSettings *settings.SystemSettings, to strin
 		body += "\n\n当前面板地址: " + baseURL
 	}
 
-	return r.notificationService.SendEmail(recipient, subject, body)
+	return sender.SendEmail(recipient, subject, body)
 }
 
 func (r *Router) buildNotificationConfig(systemSettings *settings.SystemSettings) *notification.NotificationConfig {
@@ -1628,6 +1614,9 @@ func (r *Router) loadStoredPaymentSettings(ctx context.Context, paymentService *
 		return
 	}
 
+	if _, ok := allSettings["public_url"]; !ok {
+		systemSettings.PublicURL = r.config.Server.PublicURL
+	}
 	if err := r.applyPaymentSettings(paymentService, systemSettings); err != nil {
 		r.logger.Warn("Failed to apply persisted payment settings", logger.Err(err))
 	}
@@ -1660,8 +1649,16 @@ func (r *Router) applyPaymentSettings(paymentService *payment.Service, systemSet
 	return nil
 }
 
+func (r *Router) settingsBaseURL(s *settings.SystemSettings) string {
+	cfg := *r.config
+	if s != nil {
+		cfg.Server.PublicURL = s.PublicURL
+	}
+	return strings.TrimRight(cfg.GetBaseURL(), "/")
+}
+
 func (r *Router) buildPaymentGateways(systemSettings *settings.SystemSettings) (map[string]payment.PaymentGateway, error) {
-	baseURL := strings.TrimSuffix(r.config.GetBaseURL(), "/")
+	baseURL := r.settingsBaseURL(systemSettings)
 	cfg := mergePaymentSettings(r.config.Payment, systemSettings)
 	gateways := make(map[string]payment.PaymentGateway)
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/signal"
@@ -119,7 +120,23 @@ func main() {
 	// fields like panel_port / log_level / timezone into the settings table;
 	// without this step those fields are ignored. config.yaml still acts as
 	// the fallback (only set fields override).
+	previousOutput := cfg.Log.Output
 	applyStartupOverridesFromSettings(cfg, settings.NewService(repos.Settings), log)
+	if cfg.Log.Output != previousOutput {
+		log = logger.New(logger.Config{Level: cfg.Log.Level, Format: cfg.Log.Format, Output: cfg.Log.Output})
+	} else {
+		log.SetLevel(logger.ParseLevel(cfg.Log.Level))
+	}
+
+	// Report fallback to standard output when an invalid legacy file path
+	// could not be opened, so the panel does not claim file logging is active.
+	if sink, ok := log.(interface{ GetOutput() io.Writer }); ok && sink.GetOutput() == os.Stdout {
+		if cfg.Log.Output != "" && !strings.EqualFold(cfg.Log.Output, "stdout") {
+			cfg.Log.UnavailableOutput = cfg.Log.Output
+			log.Warn("log file unavailable, using stdout")
+		}
+		cfg.Log.Output = "stdout"
+	}
 
 	// Initialize log service
 	logService := logservice.NewService(repos.Log, log, logservice.Config{
@@ -463,7 +480,7 @@ func normalizeStartupBasePath(value string) (string, bool) {
 	if basePath == "" || basePath == "/" {
 		return "", true
 	}
-	if strings.Contains(basePath, "//") {
+	if strings.ContainsAny(basePath, "*:\\%") || strings.Contains("/"+basePath+"/", "/../") || strings.Contains("/"+basePath+"/", "/./") || strings.Contains(basePath, "//") {
 		return "", false
 	}
 	return basePath, true

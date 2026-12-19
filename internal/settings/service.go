@@ -3,6 +3,9 @@ package settings
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -84,12 +87,19 @@ type RuntimeDatabaseInfo struct {
 // It helps Docker deployments distinguish the internal listen port from the
 // host/public port.
 type RuntimePanelInfo struct {
-	ListenHost  string `json:"listen_host"`
-	ListenPort  int    `json:"listen_port"`
-	PublicURL   string `json:"public_url,omitempty"`
-	PublicHost  string `json:"public_host,omitempty"`
-	PublicPort  int    `json:"public_port,omitempty"`
-	PublishPort int    `json:"publish_port,omitempty"`
+	LogFallback     bool     `json:"log_fallback,omitempty"`
+	TLSWarning      string   `json:"tls_warning,omitempty"`
+	BasePath        string   `json:"base_path"`
+	TLSEnabled      bool     `json:"tls_enabled"`
+	Timezone        string   `json:"timezone"`
+	LogOutput       string   `json:"log_output"`
+	RestartRequired []string `json:"restart_required"`
+	ListenHost      string   `json:"listen_host"`
+	ListenPort      int      `json:"listen_port"`
+	PublicURL       string   `json:"public_url,omitempty"`
+	PublicHost      string   `json:"public_host,omitempty"`
+	PublicPort      int      `json:"public_port,omitempty"`
+	PublishPort     int      `json:"publish_port,omitempty"`
 }
 
 // RuntimeTunnelInfo describes the effective Cloudflare Tunnel configuration and
@@ -117,6 +127,8 @@ type RuntimeCloudflareDNSInfo struct {
 
 // SystemSettings represents all system settings.
 type SystemSettings struct {
+	ClientIP            string `json:"client_ip,omitempty"`
+	Revision            string `json:"revision,omitempty"`
 	SiteName            string `json:"site_name"`
 	SiteDescription     string `json:"site_description"`
 	AllowRegistration   bool   `json:"allow_registration"`
@@ -369,14 +381,16 @@ func NormalizeAutoProxyProtocolPriority(priority []string) ([]string, error) {
 
 // Service provides settings management functionality.
 type Service struct {
-	repo    repository.SettingsRepository
-	cache   *SystemSettings
-	cacheMu sync.RWMutex
+	repo         repository.SettingsRepository
+	cache        *SystemSettings
+	cacheMu      sync.RWMutex
+	cacheVersion uint64
 }
 
 // UpdateOptions controls how system settings are persisted.
 type UpdateOptions struct {
-	IncludePaymentSettings bool
+	IncludePaymentSettings    bool
+	InitializePaymentSettings bool
 }
 
 // NewService creates a new settings service.
@@ -418,6 +432,7 @@ func (s *Service) Set(ctx context.Context, key, value string) error {
 	// Invalidate cache
 	s.cacheMu.Lock()
 	s.cache = nil
+	s.cacheVersion++
 	s.cacheMu.Unlock()
 	return nil
 }
@@ -431,6 +446,7 @@ func (s *Service) SetMultiple(ctx context.Context, settings map[string]string) e
 	// Invalidate cache
 	s.cacheMu.Lock()
 	s.cache = nil
+	s.cacheVersion++
 	s.cacheMu.Unlock()
 	return nil
 }
@@ -588,9 +604,11 @@ func (s *Service) GetSystemSettings(ctx context.Context) (*SystemSettings, error
 	s.cacheMu.RLock()
 	if s.cache != nil {
 		cached := *s.cache
+		cached.Auth = normalizeAuthSettings(cached.Auth)
 		s.cacheMu.RUnlock()
 		return &cached, nil
 	}
+	version := s.cacheVersion
 	s.cacheMu.RUnlock()
 
 	// Load from database
@@ -599,13 +617,26 @@ func (s *Service) GetSystemSettings(ctx context.Context) (*SystemSettings, error
 		return nil, err
 	}
 
+	settings := SystemSettingsFromValues(allSettings)
+	cached := *settings
+	cached.Auth = normalizeAuthSettings(cached.Auth)
+	s.cacheMu.Lock()
+	if version == s.cacheVersion {
+		s.cache = &cached
+	}
+	s.cacheMu.Unlock()
+	return settings, nil
+}
+
+// SystemSettingsFromValues decodes one consistent repository snapshot.
+func SystemSettingsFromValues(allSettings map[string]string) *SystemSettings {
 	settings := DefaultSettings()
 
 	// Map database values to struct
 	if v, ok := allSettings["site_name"]; ok && v != "" {
 		settings.SiteName = v
 	}
-	if v, ok := allSettings["site_description"]; ok && v != "" {
+	if v, ok := allSettings["site_description"]; ok {
 		settings.SiteDescription = v
 	}
 	if v, ok := allSettings["allow_registration"]; ok {
@@ -849,12 +880,7 @@ func (s *Service) GetSystemSettings(ctx context.Context) (*SystemSettings, error
 		}
 	}
 
-	// Update cache
-	s.cacheMu.Lock()
-	s.cache = settings
-	s.cacheMu.Unlock()
-
-	return settings, nil
+	return settings
 }
 
 // UpdateSystemSettings updates system settings from a structured object.
@@ -864,6 +890,67 @@ func (s *Service) UpdateSystemSettings(ctx context.Context, settings *SystemSett
 
 // UpdateSystemSettingsWithOptions persists system settings with selective field groups.
 func (s *Service) UpdateSystemSettingsWithOptions(ctx context.Context, settings *SystemSettings, options UpdateOptions) error {
+	return s.SetMultiple(ctx, systemValues(settings, options))
+}
+
+// SaveChanges writes only changed values. Persisting inferred defaults here
+// would override unrelated YAML/environment settings on the next restart.
+func (s *Service) SaveChanges(ctx context.Context, before, after *SystemSettings, options UpdateOptions, apply func(context.Context, *SystemSettings) error) error {
+	previous, changes := systemValues(before, options), systemValues(after, options)
+	for key, value := range changes {
+		if options.InitializePaymentSettings && strings.HasPrefix(key, "payment_") {
+			continue
+		}
+		if old, ok := previous[key]; ok && old == value {
+			delete(changes, key)
+		}
+	}
+	// Startup consumes the pair as a unit, even when just one path changed.
+	if _, cert := changes["panel_cert_path"]; cert || changes["panel_key_path"] != "" {
+		changes["panel_cert_path"], changes["panel_key_path"] = after.PanelCertPath, after.PanelKeyPath
+	}
+	return s.PersistAndApply(ctx, changes, before, after, apply)
+}
+
+// PersistAndApply is shared by section saves and validated backup restores.
+func (s *Service) PersistAndApply(ctx context.Context, changes map[string]string, before, after *SystemSettings, apply func(context.Context, *SystemSettings) error) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	if apply == nil {
+		return s.SetMultiple(ctx, changes)
+	}
+	applied := false
+	run := func() error { applied = true; return apply(ctx, after) }
+	var err error
+	if repo, ok := s.repo.(interface {
+		SetMultipleAndApply(context.Context, map[string]string, func() error) error
+	}); ok {
+		err = repo.SetMultipleAndApply(ctx, changes, run)
+	} else if err = run(); err == nil {
+		err = s.repo.SetMultiple(ctx, changes)
+	}
+	if err != nil && applied {
+		if restoreErr := apply(context.WithoutCancel(ctx), before); restoreErr != nil {
+			return fmt.Errorf("save failed: %w, restore runtime: %v", err, restoreErr)
+		}
+	}
+	s.InvalidateCache()
+	return err
+}
+
+// Key the revision so the public token cannot be used to guess secret values.
+// A process restart deliberately invalidates stale browser drafts.
+var revisionKey = func() []byte { key := make([]byte, 32); rand.Read(key); return key }()
+
+func (s *SystemSettings) Version() string {
+	data, _ := json.Marshal(systemValues(s, UpdateOptions{IncludePaymentSettings: true}))
+	mac := hmac.New(sha256.New, revisionKey)
+	mac.Write(data)
+	return fmt.Sprintf("%x", mac.Sum(nil))
+}
+
+func systemValues(settings *SystemSettings, options UpdateOptions) map[string]string {
 	updates := make(map[string]string)
 
 	updates["site_name"] = settings.SiteName
@@ -985,7 +1072,7 @@ func (s *Service) UpdateSystemSettingsWithOptions(ctx context.Context, settings 
 		updates[AuthSettingsKey] = string(data)
 	}
 
-	return s.SetMultiple(ctx, updates)
+	return updates
 }
 
 // MergeAuthSettings preserves existing secrets unless the incoming payload
@@ -1148,6 +1235,7 @@ func (s *Service) Restore(ctx context.Context, data []byte) error {
 	// Invalidate cache
 	s.cacheMu.Lock()
 	s.cache = nil
+	s.cacheVersion++
 	s.cacheMu.Unlock()
 	return nil
 }
@@ -1156,6 +1244,7 @@ func (s *Service) Restore(ctx context.Context, data []byte) error {
 func (s *Service) InvalidateCache() {
 	s.cacheMu.Lock()
 	s.cache = nil
+	s.cacheVersion++
 	s.cacheMu.Unlock()
 }
 

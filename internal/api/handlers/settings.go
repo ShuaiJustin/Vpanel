@@ -3,6 +3,9 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,18 +36,23 @@ import (
 
 // SettingsHandler handles settings-related requests.
 type SettingsHandler struct {
-	logger          logger.Logger
-	settingsService *settings.Service
-	sourceDB        *gorm.DB // current running DB; used as the source for migrations
-	runtimeDBDriver string
-	runtimeDBDSN    string
-	runtimeDBPath   string
-	auditService    monitor.AuditService
-	certRepo        repository.CertificateRepository // for ApplyCertificate
-	dataDir         string                           // base dir for writing applied panel certs
-	validateHook    func(context.Context, *settings.SystemSettings) error
-	afterSaveHook   func(context.Context, *settings.SystemSettings) error
-	testEmailHook   func(context.Context, *settings.SystemSettings, string) error
+	settingsMu        sync.Mutex
+	databaseMu        sync.Mutex
+	runtime           *settings.SystemSettings
+	failedLogOutput   string
+	startupCertDigest [32]byte
+	logger            logger.Logger
+	settingsService   *settings.Service
+	sourceDB          *gorm.DB // current running DB; used as the source for migrations
+	runtimeDBDriver   string
+	runtimeDBDSN      string
+	runtimeDBPath     string
+	auditService      monitor.AuditService
+	certRepo          repository.CertificateRepository // for ApplyCertificate
+	dataDir           string                           // base dir for writing applied panel certs
+	validateHook      func(context.Context, *settings.SystemSettings) error
+	afterSaveHook     func(context.Context, *settings.SystemSettings) error
+	testEmailHook     func(context.Context, *settings.SystemSettings, string) error
 }
 
 // NewSettingsHandler creates a new SettingsHandler.
@@ -115,13 +124,15 @@ func (h *SettingsHandler) WithDataDir(dir string) *SettingsHandler {
 func (h *SettingsHandler) GetSettings(c *gin.Context) {
 	ctx := c.Request.Context()
 
-	systemSettings, err := h.settingsService.GetSystemSettings(ctx)
+	values, err := h.settingsService.GetAll(ctx)
 	if err != nil {
 		h.logger.Error("Failed to get settings", logger.F("error", err))
 		middleware.RespondWithError(c, errors.NewDatabaseError("get settings", err))
 		return
 	}
+	systemSettings := h.effectiveSettings(values)
 	publicSettings := publicSystemSettings(systemSettings)
+	publicSettings.ClientIP = c.ClientIP()
 	publicSettings.RuntimeDatabase = h.runtimeDatabaseInfo()
 	publicSettings.RuntimePanel = h.runtimePanelInfo(publicSettings)
 	publicSettings.RuntimeTunnel = h.runtimeTunnelInfo(systemSettings, publicSettings.RuntimePanel)
@@ -136,6 +147,7 @@ func (h *SettingsHandler) GetSettings(c *gin.Context) {
 
 // UpdateSettingsRequest represents an update settings request.
 type UpdateSettingsRequest struct {
+	Revision            string  `json:"revision"`
 	SiteName            *string `json:"site_name"`
 	SiteDescription     *string `json:"site_description"`
 	AllowRegistration   *bool   `json:"allow_registration"`
@@ -280,6 +292,8 @@ func shouldPersistPaymentSettings(req *UpdateSettingsRequest, currentValues map[
 
 // UpdateSettings updates system settings.
 func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
 	ctx := c.Request.Context()
 
 	var req UpdateSettingsRequest
@@ -297,17 +311,19 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	// Get current settings
-	currentSettings, err := h.settingsService.GetSystemSettings(ctx)
-	if err != nil {
-		h.logger.Error("Failed to get current settings", logger.F("error", err))
-		middleware.RespondWithError(c, errors.NewDatabaseError("get settings", err))
+	before := h.effectiveSettings(currentValues)
+	if !matchesRevision(c, req.Revision, before.Revision) {
 		return
 	}
+	currentSettings := h.effectiveSettings(currentValues)
 
 	// Apply updates (only update fields that are provided)
 	if req.SiteName != nil {
-		currentSettings.SiteName = *req.SiteName
+		if strings.TrimSpace(*req.SiteName) == "" {
+			middleware.RespondWithError(c, errors.NewValidationError("请填写站点名称", nil))
+			return
+		}
+		currentSettings.SiteName = strings.TrimSpace(*req.SiteName)
 	}
 	if req.SiteDescription != nil {
 		currentSettings.SiteDescription = *req.SiteDescription
@@ -427,23 +443,9 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	if req.EnableOperationLog != nil {
 		currentSettings.EnableOperationLog = *req.EnableOperationLog
 	}
-	if req.SMTPHost != nil {
-		currentSettings.SMTPHost = *req.SMTPHost
-	}
-	if req.SMTPPort != nil {
-		currentSettings.SMTPPort = *req.SMTPPort
-	}
-	if req.SMTPUser != nil {
-		currentSettings.SMTPUser = *req.SMTPUser
-	}
-	if req.SMTPFrom != nil {
-		currentSettings.SMTPFrom = *req.SMTPFrom
-	}
-	if req.SMTPAlertEmail != nil {
-		currentSettings.SMTPAlertEmail = *req.SMTPAlertEmail
-	}
-	if req.SMTPPassword != nil {
-		currentSettings.SMTPPassword = *req.SMTPPassword
+	if err := applySMTPFields(currentSettings, req.SMTPHost, req.SMTPPort, req.SMTPUser, req.SMTPPassword, req.SMTPFrom, req.SMTPAlertEmail); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+		return
 	}
 	if req.TelegramBotUsername != nil {
 		name := strings.TrimPrefix(strings.TrimSpace(*req.TelegramBotUsername), "@")
@@ -588,13 +590,17 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	if err := validatePanelSettings(currentSettings); err != nil {
-		middleware.RespondWithError(c, errors.NewValidationError("invalid settings", map[string]interface{}{
-			"error": err.Error(),
-		}))
+	if req.PanelPort != nil || req.PanelAccessIP != nil || req.PanelBasePath != nil || req.PublicURL != nil || req.CORSOrigins != nil ||
+		req.PanelCertPath != nil || req.PanelKeyPath != nil || req.Timezone != nil || tunnelUpdated {
+		if err := validatePanelSettings(currentSettings); err != nil {
+			middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+			return
+		}
+	}
+	if err := validateRuntimeChanges(before, currentSettings); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
 		return
 	}
-
 	if err := validateIPWhitelist(currentSettings.IPWhitelist); err != nil {
 		middleware.RespondWithError(c, errors.NewValidationError("invalid settings", map[string]interface{}{
 			"ip_whitelist": err.Error(),
@@ -606,6 +612,10 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		middleware.RespondWithError(c, errors.NewValidationError("invalid settings", map[string]interface{}{
 			"ip_whitelist": "at least one IP or CIDR entry is required when IP whitelist is enabled",
 		}))
+		return
+	}
+
+	if !confirmWhitelistChange(c, before, currentSettings) {
 		return
 	}
 
@@ -656,22 +666,16 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// Save updated settings
-	if err := h.settingsService.UpdateSystemSettingsWithOptions(ctx, currentSettings, settings.UpdateOptions{
-		IncludePaymentSettings: shouldPersistPaymentSettings(&req, currentValues),
-	}); err != nil {
+	if err := h.settingsService.SaveChanges(ctx, before, currentSettings, settings.UpdateOptions{
+		IncludePaymentSettings:    shouldPersistPaymentSettings(&req, currentValues),
+		InitializePaymentSettings: !hasPersistedPaymentSettings(currentValues) && shouldPersistPaymentSettings(&req, nil),
+	}, h.afterSaveHook); err != nil {
 		h.logger.Error("Failed to update settings", logger.F("error", err))
 		middleware.RespondWithError(c, errors.NewDatabaseError("update settings", err))
 		return
 	}
 
-	if h.afterSaveHook != nil {
-		if err := h.afterSaveHook(ctx, currentSettings); err != nil {
-			h.logger.Error("Failed to apply settings after save", logger.F("error", err))
-			middleware.RespondWithError(c, errors.NewInternalError("apply settings", err))
-			return
-		}
-	}
-
+	currentSettings.Revision = currentSettings.Version()
 	h.logger.Info("Settings updated")
 
 	if h.auditService != nil && h.auditService.Enabled() {
@@ -689,6 +693,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	responseSettings := publicSystemSettings(currentSettings)
+	responseSettings.ClientIP = c.ClientIP()
 	responseSettings.RuntimeDatabase = h.runtimeDatabaseInfo()
 	responseSettings.RuntimePanel = h.runtimePanelInfo(responseSettings)
 	responseSettings.RuntimeTunnel = h.runtimeTunnelInfo(currentSettings, responseSettings.RuntimePanel)
@@ -718,6 +723,7 @@ func (h *SettingsHandler) runtimePanelInfo(systemSettings *settings.SystemSettin
 		info.ListenPort = systemSettings.PanelPort
 		info.PublicURL = strings.TrimSuffix(strings.TrimSpace(systemSettings.PublicURL), "/")
 	}
+	h.describeRuntime(info, systemSettings)
 	if info.ListenHost == "" {
 		info.ListenHost = "0.0.0.0"
 	}
@@ -890,56 +896,43 @@ func buildDatabaseTestConfig(req TestDatabaseRequest) (*database.Config, error) 
 	}
 
 	cfg := &database.Config{Driver: driver}
-	switch driver {
-	case "sqlite":
+	if driver == "sqlite" {
 		path := strings.TrimSpace(req.SQLitePath)
-		if path == "" {
-			return nil, fmt.Errorf("sqlite target path is required")
+		if path == "" || path == ":memory:" || strings.ContainsAny(path, "?#\x00") || strings.HasPrefix(strings.ToLower(path), "file:") {
+			return nil, fmt.Errorf("请填写本地 SQLite 文件路径")
 		}
 		cfg.DSN = path
+		return cfg, nil
+	}
+	host, user, name := strings.TrimSpace(req.DBHost), strings.TrimSpace(req.DBUser), strings.TrimSpace(req.DBName)
+	if host == "" {
+		host = "localhost"
+	}
+	if strings.ContainsAny(host, "/@() \t\n\r") || strings.Contains(host, ":") && net.ParseIP(host) == nil {
+		return nil, fmt.Errorf("请单独填写数据库域名或 IP 地址")
+	}
+	if name == "" || user == "" || strings.ContainsAny(name, "/?#") || strings.ContainsAny(user, ":@") {
+		return nil, fmt.Errorf("请核对数据库名称和账号")
+	}
+	port := req.DBPort
+	if port < 0 || port > 65535 {
+		return nil, fmt.Errorf("数据库端口应为 1 至 65535")
+	}
+	switch driver {
 	case "mysql":
-		host := strings.TrimSpace(req.DBHost)
-		if host == "" {
-			host = "localhost"
-		}
-		port := req.DBPort
-		if port <= 0 {
+		if port == 0 {
 			port = 3306
 		}
-		name := strings.TrimSpace(req.DBName)
-		if name == "" {
-			return nil, fmt.Errorf("database name is required")
-		}
-		cfg.DSN = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
-			strings.TrimSpace(req.DBUser),
-			req.DBPassword,
-			host,
-			port,
-			name,
-		)
+		cfg.DSN = fmt.Sprintf("%s:%s@tcp(%s)/%s?charset=utf8mb4&parseTime=True&loc=Local&timeout=10s", user, req.DBPassword, net.JoinHostPort(host, strconv.Itoa(port)), url.PathEscape(name))
 	case "postgres", "postgresql":
-		host := strings.TrimSpace(req.DBHost)
-		if host == "" {
-			host = "localhost"
-		}
-		port := req.DBPort
-		if port <= 0 {
+		cfg.Driver = "postgres"
+		if port == 0 {
 			port = 5432
 		}
-		name := strings.TrimSpace(req.DBName)
-		if name == "" {
-			return nil, fmt.Errorf("database name is required")
-		}
-		cfg.Driver = "postgres"
-		cfg.DSN = fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-			host,
-			port,
-			strings.TrimSpace(req.DBUser),
-			req.DBPassword,
-			name,
-		)
+		uri := url.URL{Scheme: "postgres", User: url.UserPassword(user, req.DBPassword), Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/" + name, RawQuery: "sslmode=disable&connect_timeout=10"}
+		cfg.DSN = uri.String()
 	default:
-		return nil, fmt.Errorf("unsupported database driver")
+		return nil, fmt.Errorf("请选择支持的数据库类型")
 	}
 
 	return cfg, nil
@@ -984,6 +977,11 @@ func sameFilePath(a, b string) bool {
 		return false
 	}
 
+	if fa, err := os.Stat(a); err == nil {
+		if fb, err := os.Stat(b); err == nil && os.SameFile(fa, fb) {
+			return true
+		}
+	}
 	absA, errA := filepath.Abs(a)
 	absB, errB := filepath.Abs(b)
 	if errA == nil && errB == nil {
@@ -1015,7 +1013,7 @@ func (h *SettingsHandler) validateMigrationTarget(cfg *database.Config) error {
 		return err
 	}
 	if sameFilePath(sourcePath, targetPath) {
-		return fmt.Errorf("target SQLite path must be different from the currently-running database")
+		return fmt.Errorf("目标 SQLite 文件与运行库相同，请另选路径")
 	}
 
 	return nil
@@ -1038,6 +1036,9 @@ func normalizePanelBasePath(value string) (string, error) {
 	basePath = strings.TrimRight(basePath, "/")
 	if basePath == "" {
 		return "/", nil
+	}
+	if strings.ContainsAny(basePath, "*:\\%") || strings.Contains("/"+basePath+"/", "/../") || strings.Contains("/"+basePath+"/", "/./") {
+		return "", fmt.Errorf("面板基础路径不能包含通配符、转义符或相对路径")
 	}
 	if strings.Contains(basePath, "//") {
 		return "", fmt.Errorf("base path must not contain repeated slashes")
@@ -1201,6 +1202,54 @@ func (h *SettingsHandler) currentSQLiteDatabasePath(settingsValue *settings.Syst
 	return "./data/v.db", true, nil
 }
 
+// Check a file without opening the production SQLite driver in create/WAL mode.
+func (h *SettingsHandler) checkMigrationTarget(ctx context.Context, cfg *database.Config) error {
+	if err := h.validateMigrationTarget(cfg); err != nil {
+		return err
+	}
+	if cfg.Driver == "sqlite" {
+		path, err := filepath.Abs(cfg.DSN)
+		if err != nil {
+			return fmt.Errorf("SQLite 路径无效")
+		}
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			f, err := os.CreateTemp(filepath.Dir(path), ".vpanel-check-*")
+			if err != nil {
+				return fmt.Errorf("目标目录不存在或不可写")
+			}
+			f.Close()
+			if err := os.Remove(f.Name()); err != nil {
+				return fmt.Errorf("无法清理目标目录的测试文件")
+			}
+			return nil
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("请选择可访问的普通 SQLite 文件")
+		}
+		uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+		db, err := sql.Open("sqlite", uri.String())
+		if err != nil {
+			return fmt.Errorf("无法打开 SQLite 文件")
+		}
+		defer db.Close()
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&count); err != nil {
+			return fmt.Errorf("目标文件不是可读的 SQLite 数据库")
+		}
+		if count > 0 {
+			return fmt.Errorf("目标已有表，请选择新的空库")
+		}
+		return nil
+	}
+	db, err := database.New(cfg)
+	if err != nil {
+		return fmt.Errorf("连接失败，请检查目标服务器、账号、权限和库名")
+	}
+	defer db.Close()
+	return migrator.CheckTarget(ctx, db.DB())
+}
+
 // TestDatabase tests a database connection using the provided settings.
 func (h *SettingsHandler) TestDatabase(c *gin.Context) {
 	var req TestDatabaseRequest
@@ -1219,20 +1268,10 @@ func (h *SettingsHandler) TestDatabase(c *gin.Context) {
 		return
 	}
 
-	db, err := database.New(cfg)
-	if err != nil {
-		middleware.RespondWithError(c, errors.NewDatabaseError("test database connection", err))
-		return
-	}
-	defer db.Close()
-
-	sqlDB, err := db.DB().DB()
-	if err != nil {
-		middleware.RespondWithError(c, errors.NewDatabaseError("open database handle", err))
-		return
-	}
-	if err := sqlDB.PingContext(c.Request.Context()); err != nil {
-		middleware.RespondWithError(c, errors.NewDatabaseError("ping database", err))
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	if err := h.checkMigrationTarget(ctx, cfg); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
 		return
 	}
 
@@ -1244,6 +1283,11 @@ func (h *SettingsHandler) TestDatabase(c *gin.Context) {
 
 // BackupDatabase creates a backup of the currently-running SQLite database file.
 func (h *SettingsHandler) BackupDatabase(c *gin.Context) {
+	if !h.databaseMu.TryLock() {
+		c.JSON(http.StatusConflict, gin.H{"message": "已有备份或迁移任务正在执行"})
+		return
+	}
+	defer h.databaseMu.Unlock()
 	settingsValue, err := h.settingsService.GetSystemSettings(c.Request.Context())
 	if err != nil {
 		middleware.RespondWithError(c, errors.NewDatabaseError("get settings", err))
@@ -1275,7 +1319,7 @@ func (h *SettingsHandler) BackupDatabase(c *gin.Context) {
 		return
 	}
 
-	backupName := fmt.Sprintf("vpanel_db_%s.db", time.Now().Format("20060102_150405"))
+	backupName := fmt.Sprintf("vpanel_db_%s.db", time.Now().Format("20060102_150405.000000000"))
 	backupPath := filepath.Join(backupDir, backupName)
 
 	if err := backup.CreateSQLiteSnapshot(c.Request.Context(), sourcePath, backupPath); err != nil {
@@ -1283,6 +1327,11 @@ func (h *SettingsHandler) BackupDatabase(c *gin.Context) {
 		return
 	}
 
+	snapshot, err := os.Stat(backupPath)
+	if err != nil {
+		middleware.RespondWithError(c, errors.NewInternalError("读取备份文件失败", err))
+		return
+	}
 	emitAudit(c, h.auditService, monitor.AuditEntry{
 		Action:       "database_backup",
 		ResourceType: "database",
@@ -1290,9 +1339,11 @@ func (h *SettingsHandler) BackupDatabase(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"code":        200,
-		"message":     "database backup created",
-		"backup_path": backupPath,
+		"code":         200,
+		"message":      "database backup created",
+		"backup_path":  backupPath,
+		"backup_bytes": snapshot.Size(),
+		"verified":     true,
 	})
 }
 
@@ -1300,12 +1351,11 @@ func (h *SettingsHandler) BackupDatabase(c *gin.Context) {
 // confirmation flag so a misclick can't trigger a one-way migration.
 type MigrateDatabaseRequest struct {
 	TestDatabaseRequest
-	// Confirm must be true for the migration to run. The UI surfaces this as
-	// a checkbox in the confirmation dialog.
+	// Confirm must be true for the migration to run.
 	Confirm bool `json:"confirm"`
 }
 
-// MigrateDatabase copies every table from the currently-running database to
+// MigrateDatabase copies managed business tables from the running database to
 // the target database described in the request. It does NOT switch the
 // running process to the new DB — the operator must update their config
 // (V_DB_DRIVER / V_DB_DSN) and restart manually.
@@ -1316,6 +1366,11 @@ type MigrateDatabaseRequest struct {
 // For larger installs the request will block until done; the front-end shows
 // a "正在迁移..." spinner.
 func (h *SettingsHandler) MigrateDatabase(c *gin.Context) {
+	if !h.databaseMu.TryLock() {
+		c.JSON(http.StatusConflict, gin.H{"message": "已有备份或迁移任务正在执行"})
+		return
+	}
+	defer h.databaseMu.Unlock()
 	if h.sourceDB == nil {
 		middleware.RespondWithError(c, errors.NewInternalError("source database not wired into settings handler", nil))
 		return
@@ -1342,16 +1397,15 @@ func (h *SettingsHandler) MigrateDatabase(c *gin.Context) {
 		}))
 		return
 	}
-	if err := h.validateMigrationTarget(cfg); err != nil {
-		middleware.RespondWithError(c, errors.NewValidationError("invalid target database config", map[string]interface{}{
-			"error": err.Error(),
-		}))
-		return
+	if cfg.Driver == "sqlite" {
+		if err := h.checkMigrationTarget(c.Request.Context(), cfg); err != nil {
+			middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+			return
+		}
 	}
-
 	tgt, err := database.New(cfg)
 	if err != nil {
-		middleware.RespondWithError(c, errors.NewDatabaseError("open target database", err))
+		middleware.RespondWithError(c, errors.NewValidationError("无法连接目标数据库，请核对地址和凭据", nil))
 		return
 	}
 	defer tgt.Close()
@@ -1359,7 +1413,7 @@ func (h *SettingsHandler) MigrateDatabase(c *gin.Context) {
 	report, err := migrator.Migrate(c.Request.Context(), h.sourceDB, tgt.DB(), database.AllModels(), 500)
 	if err != nil {
 		h.logger.Error("database migration failed", logger.F("error", err))
-		middleware.RespondWithError(c, errors.NewDatabaseError("migrate database", err))
+		middleware.RespondWithError(c, errors.NewValidationError("迁移未完成，当前连接未切换。"+err.Error(), nil))
 		return
 	}
 
@@ -1389,17 +1443,23 @@ func (h *SettingsHandler) MigrateDatabase(c *gin.Context) {
 		"report":            report,
 		"cutover_env":       envInstruction,
 		"target_driver":     cfg.Driver,
-		"target_dsn_masked": maskDSN(cfg.DSN),
+		"target_dsn_masked": maskedTarget(cfg),
 	})
 }
 
-// buildCutoverInstruction returns the env vars the operator should set on the
-// next restart to actually use the target database. Returning structured data
-// lets the UI render copy buttons.
+func maskedTarget(cfg *database.Config) string {
+	if cfg.Driver == "sqlite" {
+		return cfg.DSN
+	}
+	return maskDSN(cfg.DSN)
+}
+
+// buildCutoverInstruction identifies the cutover variables, with credentials
+// omitted. The operator must supply the actual DSN in the deployment environment.
 func buildCutoverInstruction(cfg *database.Config) map[string]string {
 	return map[string]string{
 		"V_DB_DRIVER": cfg.Driver,
-		"V_DB_DSN":    cfg.DSN,
+		"V_DB_DSN":    maskedTarget(cfg),
 	}
 }
 
@@ -1407,21 +1467,19 @@ func buildCutoverInstruction(cfg *database.Config) map[string]string {
 // caller. We accept some noise (the URL/keyword forms differ between drivers)
 // in exchange for being defensive in all of them.
 func maskDSN(dsn string) string {
-	// Mask password in MySQL's user:password@tcp(...) form.
-	if i := strings.Index(dsn, "@tcp("); i > 0 {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		if u, err := url.Parse(dsn); err == nil {
+			return u.Scheme + "://***@" + u.Host + u.EscapedPath()
+		}
+		return "***"
+	}
+	if i := strings.LastIndex(dsn, "@tcp("); i > 0 {
 		if j := strings.Index(dsn[:i], ":"); j > 0 {
-			return dsn[:j+1] + "***" + dsn[i:]
+			addr, _, _ := strings.Cut(dsn[i:], "?")
+			return dsn[:j+1] + "***" + addr
 		}
 	}
-	// Mask password= in PostgreSQL keyword form.
-	if i := strings.Index(dsn, "password="); i >= 0 {
-		end := strings.Index(dsn[i:], " ")
-		if end < 0 {
-			return dsn[:i+len("password=")] + "***"
-		}
-		return dsn[:i+len("password=")] + "***" + dsn[i+end:]
-	}
-	return dsn
+	return "***"
 }
 
 // TestEmailRequest represents a test email request.
@@ -1446,7 +1504,7 @@ func (h *SettingsHandler) TestEmail(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	var req TestEmailRequest
-	if c.Request.ContentLength > 0 {
+	if c.Request.ContentLength != 0 {
 		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
 			middleware.RespondWithError(c, errors.NewValidationError("invalid request", map[string]interface{}{
 				"error": err.Error(),
@@ -1455,47 +1513,20 @@ func (h *SettingsHandler) TestEmail(c *gin.Context) {
 		}
 	}
 
-	systemSettings, err := h.settingsService.GetSystemSettings(ctx)
+	values, err := h.settingsService.GetAll(ctx)
 	if err != nil {
 		h.logger.Error("Failed to get settings for test email", logger.Err(err))
 		middleware.RespondWithError(c, errors.NewDatabaseError("get settings", err))
 		return
 	}
 
-	// Clone settings before applying optional unsaved form overrides so cached values are never mutated.
-	effectiveSettings := *systemSettings
-	if req.SMTPHost != nil {
-		effectiveSettings.SMTPHost = strings.TrimSpace(*req.SMTPHost)
+	effectiveSettings := *h.effectiveSettings(values)
+	if err := applySMTPFields(&effectiveSettings, req.SMTPHost, req.SMTPPort, req.SMTPUser, req.SMTPPassword, req.SMTPFrom, req.SMTPAlertEmail); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+		return
 	}
-	if req.SMTPPort != nil && *req.SMTPPort > 0 {
-		effectiveSettings.SMTPPort = *req.SMTPPort
-	}
-	if req.SMTPUser != nil {
-		effectiveSettings.SMTPUser = strings.TrimSpace(*req.SMTPUser)
-	}
-	if req.SMTPPassword != nil && strings.TrimSpace(*req.SMTPPassword) != "" {
-		effectiveSettings.SMTPPassword = *req.SMTPPassword
-	}
-	if req.SMTPFrom != nil {
-		effectiveSettings.SMTPFrom = strings.TrimSpace(*req.SMTPFrom)
-	}
-	if req.SMTPAlertEmail != nil {
-		effectiveSettings.SMTPAlertEmail = strings.TrimSpace(*req.SMTPAlertEmail)
-	}
-
-	if err := h.testEmailHook(ctx, &effectiveSettings, req.To); err != nil {
-		h.logger.Error("Failed to send test email", logger.Err(err))
-		lowerMessage := strings.ToLower(err.Error())
-		if strings.Contains(lowerMessage, "smtp") ||
-			strings.Contains(lowerMessage, "recipient") ||
-			strings.Contains(lowerMessage, "invalid") ||
-			strings.Contains(lowerMessage, "required") {
-			middleware.RespondWithError(c, errors.NewValidationError("invalid email settings", map[string]interface{}{
-				"error": err.Error(),
-			}))
-			return
-		}
-		middleware.RespondWithError(c, errors.NewInternalError("send test email", err))
+	if err := h.testEmailHook(ctx, &effectiveSettings, strings.TrimSpace(req.To)); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(mailTestHint(err), nil))
 		return
 	}
 
@@ -1575,7 +1606,7 @@ func (h *SettingsHandler) TestTunnel(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	var req TestTunnelRequest
-	if c.Request.ContentLength > 0 {
+	if c.Request.ContentLength != 0 {
 		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
 			middleware.RespondWithError(c, errors.NewValidationError("invalid request", map[string]interface{}{
 				"error": err.Error(),
@@ -1709,7 +1740,7 @@ func (h *SettingsHandler) TestCloudflareDNS(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	var req TestCloudflareDNSRequest
-	if c.Request.ContentLength > 0 {
+	if c.Request.ContentLength != 0 {
 		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
 			middleware.RespondWithError(c, errors.NewValidationError("invalid request", map[string]interface{}{
 				"error": err.Error(),
@@ -1845,6 +1876,8 @@ type RestoreSettingsRequest struct {
 
 // RestoreSettings restores settings from a backup.
 func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
 	ctx := c.Request.Context()
 
 	var req RestoreSettingsRequest
@@ -1855,18 +1888,54 @@ func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
 		return
 	}
 
-	if err := h.settingsService.Restore(ctx, []byte(req.Backup)); err != nil {
-		h.logger.Error("Failed to restore settings", logger.F("error", err))
-		middleware.RespondWithError(c, errors.NewDatabaseError("restore settings", err))
+	var patch map[string]string
+	if err := json.Unmarshal([]byte(req.Backup), &patch); err != nil || len(patch) == 0 {
+		middleware.RespondWithError(c, errors.NewValidationError("设置备份格式错误或为空", nil))
 		return
 	}
-
-	if h.afterSaveHook != nil {
-		if restored, getErr := h.settingsService.GetSystemSettings(ctx); getErr == nil && restored != nil {
-			if hookErr := h.afterSaveHook(ctx, restored); hookErr != nil {
-				h.logger.Warn("Failed to apply dynamic settings after restore", logger.Err(hookErr))
-			}
+	values, err := h.settingsService.GetAll(ctx)
+	if err != nil {
+		middleware.RespondWithError(c, errors.NewDatabaseError("读取当前配置失败", err))
+		return
+	}
+	before := h.effectiveSettings(values)
+	for k, v := range patch {
+		values[k] = v
+	}
+	after := h.effectiveSettings(values)
+	if err := validatePanelSettings(after); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+		return
+	}
+	if err := validateRuntimeChanges(before, after); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+		return
+	}
+	if before.SMTPPassword != "" && patch["smtp_password"] == "" && (before.SMTPHost != after.SMTPHost || before.SMTPUser != after.SMTPUser || before.SMTPPort != after.SMTPPort) {
+		middleware.RespondWithError(c, errors.NewValidationError("备份变更了 SMTP 服务器，请提供对应的授权码", nil))
+		return
+	}
+	if h.validateHook != nil {
+		if err := h.validateHook(ctx, after); err != nil {
+			middleware.RespondWithError(c, errors.NewValidationError("备份中的运行参数校验失败", nil))
+			return
 		}
+	}
+	if err := validateIPWhitelist(after.IPWhitelist); err != nil ||
+		after.EnableIPWhitelist && len(splitIPWhitelist(after.IPWhitelist)) == 0 ||
+		after.SessionTimeout <= 0 ||
+		after.EnableLoginLock && (after.MaxLoginAttempts <= 0 || after.LockDuration <= 0) ||
+		after.Auth.BasicAuth.Enabled && (after.Auth.BasicAuth.Username == "" || after.Auth.BasicAuth.Password == "") ||
+		strings.EqualFold(after.Auth.OAuth.DefaultRole, "admin") {
+		middleware.RespondWithError(c, errors.NewValidationError("请检查备份中的登录策略和认证配置", nil))
+		return
+	}
+	if !confirmWhitelistChange(c, before, after) {
+		return
+	}
+	if err := h.settingsService.PersistAndApply(ctx, patch, before, after, h.afterSaveHook); err != nil {
+		middleware.RespondWithError(c, errors.NewDatabaseError("恢复设置失败", err))
+		return
 	}
 
 	h.logger.Info("Settings restored from backup")
@@ -1979,8 +2048,10 @@ func (h *SettingsHandler) UpdateXraySettings(c *gin.Context) {
 
 // ProtocolSettingsRequest represents protocol settings request.
 type ProtocolSettingsRequest struct {
-	Protocols  map[string]bool `json:"protocols"`
-	Transports map[string]bool `json:"transports"`
+	Revision         string          `json:"revision,omitempty"`
+	ProtocolPriority []string        `json:"protocol_priority,omitempty"`
+	Protocols        map[string]bool `json:"protocols"`
+	Transports       map[string]bool `json:"transports"`
 }
 
 func defaultProtocolSettings() ProtocolSettingsRequest {
@@ -2014,26 +2085,44 @@ func mergeBoolSettings(defaults map[string]bool, overrides map[string]bool) map[
 	return merged
 }
 
-// GetProtocolSettings returns protocol settings.
-func (h *SettingsHandler) GetProtocolSettings(c *gin.Context) {
-	settings := defaultProtocolSettings()
+func (h *SettingsHandler) protocolConfig(ctx context.Context) (ProtocolSettingsRequest, error) {
+	next := defaultProtocolSettings()
 	var stored ProtocolSettingsRequest
-	if err := h.settingsService.GetTyped(c.Request.Context(), xrayProtocolsKey, &stored); err != nil {
-		h.logger.Error("Failed to load protocol settings", logger.F("error", err))
-		middleware.RespondWithError(c, errors.NewDatabaseError("get protocol settings", err))
+	if err := h.settingsService.GetTyped(ctx, xrayProtocolsKey, &stored); err != nil {
+		return next, err
+	}
+	next.Protocols = mergeBoolSettings(next.Protocols, stored.Protocols)
+	next.Transports = mergeBoolSettings(next.Transports, stored.Transports)
+	auto, err := h.settingsService.GetAutoProxySettings(ctx)
+	if err != nil {
+		return next, err
+	}
+	next.ProtocolPriority = auto.ProtocolPriority
+	next.Revision = next.version()
+	return next, nil
+}
+
+func (p ProtocolSettingsRequest) version() string {
+	p.Revision = ""
+	data, _ := json.Marshal(p)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (h *SettingsHandler) GetProtocolSettings(c *gin.Context) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
+	current, err := h.protocolConfig(c.Request.Context())
+	if err != nil {
+		middleware.RespondWithError(c, errors.NewDatabaseError("读取协议设置失败", err))
 		return
 	}
-	settings.Protocols = mergeBoolSettings(settings.Protocols, stored.Protocols)
-	settings.Transports = mergeBoolSettings(settings.Transports, stored.Transports)
-
-	c.JSON(http.StatusOK, gin.H{
-		"protocols":  settings.Protocols,
-		"transports": settings.Transports,
-	})
+	c.JSON(http.StatusOK, current)
 }
 
 // UpdateProtocolSettings updates protocol settings.
 func (h *SettingsHandler) UpdateProtocolSettings(c *gin.Context) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
 	var req ProtocolSettingsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -2043,18 +2132,59 @@ func (h *SettingsHandler) UpdateProtocolSettings(c *gin.Context) {
 		return
 	}
 
-	settings := defaultProtocolSettings()
-	settings.Protocols = mergeBoolSettings(settings.Protocols, req.Protocols)
-	settings.Transports = mergeBoolSettings(settings.Transports, req.Transports)
-
-	data, err := json.Marshal(settings)
+	ctx := c.Request.Context()
+	next, err := h.protocolConfig(ctx)
 	if err != nil {
-		h.logger.Error("Failed to encode protocol settings", logger.F("error", err))
-		middleware.RespondWithError(c, errors.NewInternalError("encode protocol settings", err))
+		middleware.RespondWithError(c, errors.NewDatabaseError("读取协议设置失败", err))
 		return
 	}
-
-	if err := h.settingsService.Set(c.Request.Context(), xrayProtocolsKey, string(data)); err != nil {
+	if !matchesRevision(c, req.Revision, next.Revision) {
+		return
+	}
+	for key, enabled := range req.Protocols {
+		if _, ok := next.Protocols[key]; !ok {
+			middleware.RespondWithError(c, errors.NewValidationError("未知协议", nil))
+			return
+		}
+		next.Protocols[key] = enabled
+	}
+	for key, enabled := range req.Transports {
+		if _, ok := next.Transports[key]; !ok {
+			middleware.RespondWithError(c, errors.NewValidationError("未知传输方式", nil))
+			return
+		}
+		next.Transports[key] = enabled
+	}
+	hasTransport := false
+	for _, v := range next.Transports {
+		hasTransport = hasTransport || v
+	}
+	if !hasTransport || !(next.Protocols["trojan"] || next.Protocols["vless"] || next.Protocols["vmess"] || next.Protocols["shadowsocks"]) {
+		middleware.RespondWithError(c, errors.NewValidationError("请至少保留一种自动分配协议和一种传输方式", nil))
+		return
+	}
+	data, _ := json.Marshal(ProtocolSettingsRequest{Protocols: next.Protocols, Transports: next.Transports})
+	changes := map[string]string{xrayProtocolsKey: string(data)}
+	if req.ProtocolPriority != nil {
+		seen := make(map[string]bool)
+		for _, v := range req.ProtocolPriority {
+			v = strings.ToLower(strings.TrimSpace(v))
+			if v == "" || seen[v] {
+				middleware.RespondWithError(c, errors.NewValidationError("协议优先级不可为空或重复", nil))
+				return
+			}
+			seen[v] = true
+		}
+		priority, err := settings.NormalizeAutoProxyProtocolPriority(req.ProtocolPriority)
+		if err != nil || len(priority) != len(req.ProtocolPriority) {
+			middleware.RespondWithError(c, errors.NewValidationError("请填写完整且不重复的协议优先级", nil))
+			return
+		}
+		next.ProtocolPriority = priority
+		order, _ := json.Marshal(settings.AutoProxySettings{ProtocolPriority: priority})
+		changes[settings.AutoProxySettingsKey] = string(order)
+	}
+	if err := h.settingsService.SetMultiple(ctx, changes); err != nil {
 		h.logger.Error("Failed to save protocol settings", logger.F("error", err))
 		middleware.RespondWithError(c, errors.NewDatabaseError("save protocol settings", err))
 		return
@@ -2067,16 +2197,18 @@ func (h *SettingsHandler) UpdateProtocolSettings(c *gin.Context) {
 		ResourceType: monitor.ResourceSettings,
 		Details: map[string]interface{}{
 			"section":    "protocols",
-			"protocols":  settings.Protocols,
-			"transports": settings.Transports,
+			"protocols":  next.Protocols,
+			"transports": next.Transports,
 		},
 	})
 
 	c.JSON(http.StatusOK, gin.H{
-		"success":    true,
-		"message":    "Protocol settings updated",
-		"protocols":  settings.Protocols,
-		"transports": settings.Transports,
+		"success":           true,
+		"message":           "Protocol settings updated",
+		"revision":          next.version(),
+		"protocol_priority": next.ProtocolPriority,
+		"protocols":         next.Protocols,
+		"transports":        next.Transports,
 	})
 }
 
@@ -2096,6 +2228,8 @@ func (h *SettingsHandler) GetAutoProxySettings(c *gin.Context) {
 
 // UpdateAutoProxySettings updates automatic proxy provisioning settings.
 func (h *SettingsHandler) UpdateAutoProxySettings(c *gin.Context) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
 	var req settings.AutoProxySettings
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -2135,7 +2269,8 @@ func (h *SettingsHandler) UpdateAutoProxySettings(c *gin.Context) {
 
 // ApplyPanelCertificateRequest is the body for POST /settings/apply-certificate.
 type ApplyPanelCertificateRequest struct {
-	CertificateID int64 `json:"certificate_id" binding:"required,min=1"`
+	Revision      string `json:"revision,omitempty"`
+	CertificateID int64  `json:"certificate_id" binding:"required,min=1"`
 }
 
 // ApplyCertificate materializes a DB-stored certificate to disk and writes
@@ -2149,6 +2284,8 @@ type ApplyPanelCertificateRequest struct {
 // mounted read-only in docker-compose, so we drop files under the writable
 // data volume (/app/data/panel-certs/) instead.
 func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
+	h.settingsMu.Lock()
+	defer h.settingsMu.Unlock()
 	if h.certRepo == nil {
 		middleware.RespondWithError(c, errors.NewInternalError("certificate repo not configured", nil))
 		return
@@ -2163,6 +2300,15 @@ func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	values, err := h.settingsService.GetAll(ctx)
+	if err != nil {
+		middleware.RespondWithError(c, errors.NewDatabaseError("读取面板设置失败", err))
+		return
+	}
+	current := h.effectiveSettings(values)
+	if !matchesRevision(c, req.Revision, current.Revision) {
+		return
+	}
 	cert, err := h.certRepo.GetByID(ctx, req.CertificateID)
 	if err != nil {
 		middleware.RespondWithError(c, errors.NewDatabaseError("get certificate", err))
@@ -2211,13 +2357,18 @@ func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
 		}
 
 	case strings.TrimSpace(cert.Certificate) != "" && strings.TrimSpace(cert.PrivateKey) != "":
+		if pair, err := tls.X509KeyPair([]byte(cert.Certificate), []byte(cert.PrivateKey)); err != nil || !validCertificateDates(pair) {
+			middleware.RespondWithError(c, errors.NewValidationError("证书无效、已过期或与私钥不匹配", nil))
+			return
+		}
 		panelCertsDir := filepath.Join(dataDir, "panel-certs")
 		if err := os.MkdirAll(panelCertsDir, 0o700); err != nil {
 			middleware.RespondWithError(c, errors.NewInternalError("create panel-certs dir", err))
 			return
 		}
-		certPath = filepath.Join(panelCertsDir, fmt.Sprintf("cert-%d.pem", cert.ID))
-		keyPath = filepath.Join(panelCertsDir, fmt.Sprintf("cert-%d.key", cert.ID))
+		version := fmt.Sprintf("cert-%d-%x", cert.ID, sha256.Sum256([]byte(cert.Certificate)))
+		certPath = filepath.Join(panelCertsDir, version+".pem")
+		keyPath = filepath.Join(panelCertsDir, version+".key")
 		if err := os.WriteFile(certPath, []byte(cert.Certificate), 0o600); err != nil {
 			middleware.RespondWithError(c, errors.NewInternalError("write certificate file", err))
 			return
@@ -2236,6 +2387,10 @@ func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
 		return
 	}
 
+	if err := validatePanelKeyPair(certPath, keyPath); err != nil {
+		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
+		return
+	}
 	if err := h.settingsService.SetMultiple(ctx, map[string]string{
 		"panel_cert_path": certPath,
 		"panel_key_path":  keyPath,
@@ -2244,6 +2399,7 @@ func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
 		return
 	}
 
+	current.PanelCertPath, current.PanelKeyPath = certPath, keyPath
 	h.logger.Info("panel certificate applied from manager",
 		logger.F("certificate_id", cert.ID),
 		logger.F("domain", cert.Domain),
@@ -2268,6 +2424,8 @@ func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
 			"cert_path":      certPath,
 			"key_path":       keyPath,
 			"expires_at":     cert.ExpiresAt,
+			"revision":       current.Version(),
+			"runtime_panel":  h.runtimePanelInfo(current),
 		},
 	})
 }

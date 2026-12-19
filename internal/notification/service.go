@@ -586,9 +586,9 @@ func (s *Service) sendEmail(to, subject, body string) error {
 		return fmt.Errorf("SMTP message close failed: %w", err)
 	}
 
-	if err := client.Quit(); err != nil {
-		return fmt.Errorf("SMTP QUIT failed: %w", err)
-	}
+	// DATA was accepted. Retrying after a disconnect during QUIT would
+	// duplicate an already accepted notification.
+	_ = client.Quit()
 
 	return nil
 }

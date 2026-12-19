@@ -96,6 +96,12 @@ func (r *settingsRepository) Set(ctx context.Context, key, value string) error {
 
 // SetMultiple creates or updates multiple settings in a transaction.
 func (r *settingsRepository) SetMultiple(ctx context.Context, settings map[string]string) error {
+	return r.SetMultipleAndApply(ctx, settings, nil)
+}
+
+// SetMultipleAndApply rolls back the write when a runtime update fails.
+// The callback must only apply in-memory state, without querying the DB.
+func (r *settingsRepository) SetMultipleAndApply(ctx context.Context, settings map[string]string, apply func() error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for key, value := range settings {
 			var setting Setting
@@ -120,6 +126,9 @@ func (r *settingsRepository) SetMultiple(ctx context.Context, settings map[strin
 			if err := tx.Save(&setting).Error; err != nil {
 				return err
 			}
+		}
+		if apply != nil {
+			return apply()
 		}
 		return nil
 	})
