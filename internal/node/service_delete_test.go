@@ -249,7 +249,7 @@ func TestServiceDelete_NoAvailableNodes(t *testing.T) {
 					t.Fatal(err)
 				}
 				if failDelete {
-					if err := db.Exec("CREATE TRIGGER reject_node_delete BEFORE DELETE ON nodes BEGIN SELECT RAISE(ABORT, 'forced node delete failure'); END").Error; err != nil {
+					if err := db.Exec("CREATE TRIGGER reject_node_delete BEFORE UPDATE OF deleted_at ON nodes BEGIN SELECT RAISE(ABORT, 'forced node delete failure'); END").Error; err != nil {
 						t.Fatal(err)
 					}
 				}

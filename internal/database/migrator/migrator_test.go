@@ -79,3 +79,16 @@ func TestMigrationPanelModels(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestRejectBrokenSourceBeforeCreatingTargetTables(t *testing.T) {
+	src, dst := openDB(t), openDB(t)
+	if err := src.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY); CREATE TABLE records(id INTEGER PRIMARY KEY REFERENCES users(id)); INSERT INTO records(id) VALUES(8)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Migrate(context.Background(), src, dst, []any{&record{}}, 4); err == nil {
+		t.Fatal("copied an orphan")
+	}
+	if dst.Migrator().HasTable(&record{}) {
+		t.Fatal("modified target before preflight")
+	}
+}

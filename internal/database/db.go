@@ -186,8 +186,9 @@ func (d *Database) Close() error {
 // added in one place.
 func AllModels() []any {
 	return []any{
-		// Core models
+		// Parent rows must precede their children on targets enforcing foreign keys.
 		&repository.User{},
+		&repository.Node{},
 		&repository.Proxy{},
 		&repository.Traffic{},
 		&repository.LoginHistory{},
@@ -209,11 +210,11 @@ func AllModels() []any {
 		&repository.TwoFactorSecret{},
 		// Commercial System models
 		&repository.CommercialPlan{},
+		&repository.Coupon{},
 		&repository.Order{},
 		&repository.PaymentFailure{},
 		&repository.BalanceTransaction{},
 		&repository.BalanceRechargeOrder{},
-		&repository.Coupon{},
 		&repository.CouponUsage{},
 		&repository.CommercialInviteCode{},
 		&repository.Referral{},
@@ -226,7 +227,6 @@ func AllModels() []any {
 		&repository.SubscriptionPause{},
 		&repository.GiftCard{},
 		// Multi-Server Management models
-		&repository.Node{},
 		&repository.NodeOperation{},
 		&repository.NodeGroup{},
 		&repository.NodeGroupMember{},

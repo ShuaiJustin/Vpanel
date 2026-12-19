@@ -6,22 +6,24 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 // User represents a user in the database.
 type User struct {
-	ID                  int64      `gorm:"primaryKey;autoIncrement"`
-	Username            string     `gorm:"uniqueIndex;size:50;not null"`
-	PasswordHash        string     `gorm:"column:password;size:255;not null"`
-	Email               string     `gorm:"size:100"`
-	Role                string     `gorm:"size:20;default:user;index"`
-	Enabled             bool       `gorm:"default:true;index"`
-	TrafficLimit        int64      `gorm:"default:0"`
-	TrafficUsed         int64      `gorm:"default:0"`
-	TrafficResetAt      *time.Time `gorm:"index"`
-	ExpiresAt           *time.Time `gorm:"index"`
-	ForcePasswordChange bool       `gorm:"default:false"`
+	DeletedAt           gorm.DeletedAt `gorm:"index" json:"-"`
+	ID                  int64          `gorm:"primaryKey;autoIncrement"`
+	Username            string         `gorm:"uniqueIndex;size:50;not null"`
+	PasswordHash        string         `gorm:"column:password;size:255;not null"`
+	Email               string         `gorm:"size:100"`
+	Role                string         `gorm:"size:20;default:user;index"`
+	Enabled             bool           `gorm:"default:true;index"`
+	TrafficLimit        int64          `gorm:"default:0"`
+	TrafficUsed         int64          `gorm:"default:0"`
+	TrafficResetAt      *time.Time     `gorm:"index"`
+	ExpiresAt           *time.Time     `gorm:"index"`
+	ForcePasswordChange bool           `gorm:"default:false"`
 	// Portal fields
 	EmailVerified             bool `gorm:"default:false"`
 	EmailVerificationRequired bool `gorm:"default:false"`
@@ -104,6 +106,20 @@ func (u *User) BeforeDelete(tx *gorm.DB) error {
 		return nil
 	}
 
+	// Keep the ID as a non-login historical parent. Retire the unique
+	// identifiers in the same transaction, so future registrations are distinct.
+	if err := tx.Model(&User{}).Where("id = ?", u.ID).UpdateColumns(map[string]any{
+		"username": "archived-" + uuid.NewString(), "email": nil, "enabled": false,
+		"password": "!", "telegram_id": "", "two_factor_enabled": false,
+		"notify_email": false, "notify_telegram": false,
+	}).Error; err != nil {
+		return err
+	}
+	if tx.Migrator().HasTable("auth_sessions") {
+		if err := tx.Exec("DELETE FROM auth_sessions WHERE user_id = ?", u.ID).Error; err != nil {
+			return err
+		}
+	}
 	if tx.Migrator().HasTable("subscriptions") && tx.Migrator().HasTable("subscription_ip_access") {
 		if err := tx.Exec(
 			"DELETE FROM subscription_ip_access WHERE subscription_id IN (SELECT id FROM subscriptions WHERE user_id = ?)",

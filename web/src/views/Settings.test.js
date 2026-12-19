@@ -194,6 +194,20 @@ describe('settings', () => {
     })
     expect(vm.dirty('protocol')).toBe(false)
   })
+  it('distinguishes a failed reference check from a verified backup', async () => {
+    await render(DatabaseMaintenance, {
+      runtime: { ...settings.runtime_database, backupEnabled: true, retention: 14 },
+      label: 'SQLite',
+      canWrite: true,
+    })
+    api.post.mockResolvedValue({ verified: false })
+    wrapper.vm.backupDb()
+    await flushPromises()
+    expect(wrapper.vm.failure).toBe(true)
+    expect(wrapper.text()).not.toContain('备份已通过完整性检查')
+    expect(wrapper.text()).toContain('需重新登录')
+    expect(wrapper.text()).toContain('保留 14 天')
+  })
   it('invalidates a database check after changing targets and requires a new check', async () => {
     await render(DatabaseMaintenance, {
       runtime: settings.runtime_database,

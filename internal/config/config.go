@@ -30,6 +30,7 @@ type Config struct {
 
 // ServerConfig contains HTTP server settings.
 type ServerConfig struct {
+	RecoveryNotice             string        `yaml:"-" json:"-"`
 	Host                       string        `yaml:"host" env:"V_SERVER_HOST" default:"0.0.0.0"`
 	Port                       int           `yaml:"port" env:"V_SERVER_PORT" default:"8080"`
 	BasePath                   string        `yaml:"base_path" env:"V_SERVER_BASE_PATH" default:""`

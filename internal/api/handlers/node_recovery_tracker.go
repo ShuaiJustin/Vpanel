@@ -84,7 +84,7 @@ func (t *NodeRecoveryTracker) WithStorage(db *gorm.DB) *NodeRecoveryTracker {
 	var rows []repository.NodeOperation
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := db.WithContext(ctx).Joins("JOIN nodes ON nodes.id = node_operations.node_id").
+	if err := db.WithContext(ctx).Joins("JOIN nodes ON nodes.id = node_operations.node_id AND nodes.deleted_at IS NULL").
 		Order("node_operations.created_at, node_operations.command_id").Find(&rows).Error; err != nil {
 		t.restoreFailed = true
 		t.logger.Error("Restore node operations", logger.Err(err))

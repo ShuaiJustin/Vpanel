@@ -80,3 +80,38 @@ func TestCreateSQLiteSnapshotDoesNotOverwriteDestination(t *testing.T) {
 		t.Fatalf("destination was overwritten: %q", contents)
 	}
 }
+
+func TestVerifiedSnapshotsRequireValidReferences(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "test.db")
+	db, err := sql.Open("sqlite", sqliteFileDSN(source, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY); CREATE TABLE orders(uid INTEGER REFERENCES users(id));INSERT INTO orders VALUES(5)"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "backups", "vpanel_db_test.db")
+	if err := CreateSQLiteSnapshot(context.Background(), source, path); err == nil {
+		t.Fatal("orphan backup passed")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("published invalid backup")
+	}
+	if err := CreateRecoverySnapshot(context.Background(), source, filepath.Join(dir, "backups", "pre.db")); err != nil {
+		t.Fatal(err)
+	}
+	if LastVerified(source) != "" {
+		t.Fatal("recovery snapshot presented as verified")
+	}
+	if _, err = db.Exec("INSERT INTO users VALUES(5)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateSQLiteSnapshot(context.Background(), source, path); err != nil {
+		t.Fatal(err)
+	}
+	if LastVerified(source) == "" {
+		t.Fatal("missing verification receipt")
+	}
+}

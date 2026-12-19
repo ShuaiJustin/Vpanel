@@ -15,12 +15,13 @@ import (
 
 // Node represents a remote Xray node server in the database.
 type Node struct {
-	ID                int64  `gorm:"primaryKey;autoIncrement"`
-	Name              string `gorm:"size:128;not null"`
-	Address           string `gorm:"size:256;not null"` // IP or domain
-	IPv6Address       string `gorm:"size:128"`          // Optional dual-stack IPv6 address (auto-detected or manual)
-	Port              int    `gorm:"default:18443"`     // Agent port
-	AccessDomain      string `gorm:"size:253"`
+	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
+	ID                int64          `gorm:"primaryKey;autoIncrement"`
+	Name              string         `gorm:"size:128;not null"`
+	Address           string         `gorm:"size:256;not null"` // IP or domain
+	IPv6Address       string         `gorm:"size:128"`          // Optional dual-stack IPv6 address (auto-detected or manual)
+	Port              int            `gorm:"default:18443"`     // Agent port
+	AccessDomain      string         `gorm:"size:253"`
 	AccessDNSManaged  bool
 	PanelURL          string     `gorm:"size:256"` // Panel server URL
 	Token             string     `gorm:"size:64;uniqueIndex"`
@@ -366,9 +367,25 @@ func (r *nodeRepository) UpdateSSHConfig(ctx context.Context, id int64, fields m
 	return nil
 }
 
-// Delete deletes a node by ID.
+// Keep historical operations linked without leaving a usable agent identity.
+func (n *Node) BeforeDelete(tx *gorm.DB) error {
+	if n.ID == 0 {
+		return nil
+	}
+	if tx.Migrator().HasTable("node_group_members") {
+		if err := tx.Exec("DELETE FROM node_group_members WHERE node_id = ?", n.ID).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Model(&Node{}).Where("id = ?", n.ID).UpdateColumns(map[string]any{
+		"status": "archived", "sync_status": "archived", "token": nil, "ssh_password": "", "ssh_key_path": "",
+		"access_dns_managed": false, "xray_running": false,
+	}).Error
+}
+
+// Delete archives a node by ID.
 func (r *nodeRepository) Delete(ctx context.Context, id int64) error {
-	result := r.db.WithContext(ctx).Delete(&Node{}, id)
+	result := r.db.WithContext(ctx).Delete(&Node{ID: id})
 	if result.Error != nil {
 		return errors.NewDatabaseError("failed to delete node", result.Error)
 	}
@@ -758,7 +775,7 @@ func (r *nodeRepository) Transaction(ctx context.Context, fn func(txCtx context.
 // DeleteInTx deletes a node within a transaction.
 func (r *nodeRepository) DeleteInTx(ctx context.Context, id int64) error {
 	db := r.getDB(ctx)
-	result := db.Delete(&Node{}, id)
+	result := db.Delete(&Node{ID: id})
 	if result.Error != nil {
 		return errors.NewDatabaseError("failed to delete node in transaction", result.Error)
 	}

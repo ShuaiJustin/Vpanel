@@ -56,6 +56,13 @@
         :closable="false"
       />
       <el-alert
+        v-if="runtimePanel.recoveryNotice"
+        type="warning"
+        :title="runtimePanel.recoveryNotice"
+        show-icon
+        :closable="false"
+      />
+      <el-alert
         v-if="runtimePanel.tlsWarning"
         type="error"
         title="请先修复面板证书，再重启服务"
@@ -224,13 +231,22 @@
                         </el-form-item>
                       </div>
                       <p class="form-tips">
-                        重启前请同步核对 Docker 端口映射和反向代理配置。
+                        <template v-if="runtimePanel.containerPort">
+                          Docker 只转发到容器端口
+                          {{ runtimePanel.containerPort }}。更换端口需先调整部署映射和健康检查。
+                        </template>
+                        <template v-else>
+                          保存和重启时都会检查端口。修改前请同步核对反向代理配置。
+                        </template>
                       </p>
                     </el-collapse-item>
                   </el-collapse>
                 </section>
                 <section class="form-block">
-                  <h2>面板证书 <span class="plain-note">由反向代理处理 HTTPS 时可留空</span></h2>
+                  <h2>
+                    面板证书
+                    <span class="plain-note">由反向代理处理 HTTPS 时可留空</span>
+                  </h2>
                   <el-form-item label="选择证书">
                     <div
                       v-if="certificateError"
@@ -299,6 +315,10 @@
                   </template>
                   <p class="form-tips">
                     证书和私钥需成对填写，保存并重启后生效。
+                    <template v-if="runtimePanel.originTLSName || serverForm.publicUrl">
+                      证书须覆盖
+                      {{ runtimePanel.originTLSName || serverForm.publicUrl }}。
+                    </template>
                   </p>
                 </section>
               </el-form>
@@ -345,6 +365,13 @@
                   @click="selectSection('email')"
                 >
                   <el-icon><Message /></el-icon>邮件通知<strong>{{ smtpConfigured ? '已配置' : '未配置' }}</strong><el-icon><ArrowRight /></el-icon>
+                </button>
+                <button
+                  type="button"
+                  class="jump-link"
+                  @click="router.push('/admin/audit-logs')"
+                >
+                  <el-icon><Document /></el-icon>配置变更记录<strong>操作审计</strong><el-icon><ArrowRight /></el-icon>
                 </button>
                 <p class="form-tips">
                   修改监听、基础路径、跨域来源、时区或证书后，需要重启面板。
@@ -582,9 +609,7 @@
                     </div>
                     <div class="runtime-summary-item">
                       <span class="runtime-summary-label">API Token（脱敏预览）</span>
-                      <strong class="runtime-summary-value">{{
-                        runtimeCloudflareDNS.tokenMasked || '未配置'
-                      }}</strong>
+                      <strong class="runtime-summary-value">{{ runtimeCloudflareDNS.tokenMasked || '未配置' }}</strong>
                     </div>
                     <div class="runtime-summary-item">
                       <span class="runtime-summary-label">当前生效 Zone ID</span>
@@ -592,9 +617,7 @@
                     </div>
                     <div class="runtime-summary-item">
                       <span class="runtime-summary-label">Account ID</span>
-                      <strong class="runtime-summary-value">{{
-                        runtimeCloudflareDNS.accountId || '未配置'
-                      }}</strong>
+                      <strong class="runtime-summary-value">{{ runtimeCloudflareDNS.accountId || '未配置' }}</strong>
                     </div>
                   </div>
 
@@ -796,9 +819,7 @@
                     </el-form-item>
                   </div>
                   <p class="field-caption">
-                    {{
-                      emailForm.port === 465 ? '端口 465 使用 TLS 加密。' : '支持时使用 STARTTLS，常用端口为 587。'
-                    }}
+                    {{ emailForm.port === 465 ? '端口 465 使用 TLS 加密。' : '支持时使用 STARTTLS，常用端口为 587。' }}
                   </p>
                   <div class="field-pair">
                     <el-form-item label="SMTP 用户名">
@@ -883,9 +904,7 @@
                         type="password"
                         show-password
                         :placeholder="
-                          emailForm.telegramBotTokenConfigured
-                            ? '已配置，留空保留原令牌'
-                            : '填写 @BotFather 提供的令牌'
+                          emailForm.telegramBotTokenConfigured ? '已配置，留空保留原令牌' : '填写 @BotFather 提供的令牌'
                         "
                       />
                     </el-form-item>
@@ -914,10 +933,7 @@
                   </el-form-item>
                   <div class="recipient">
                     实际收件人<strong>{{
-                      emailForm.testTo.trim() ||
-                        emailForm.alertEmail.trim() ||
-                        emailForm.user.trim() ||
-                        '请填写邮箱'
+                      emailForm.testTo.trim() || emailForm.alertEmail.trim() || emailForm.user.trim() || '请填写邮箱'
                     }}</strong>
                   </div>
                   <el-button
@@ -1477,6 +1493,9 @@ const applyRuntime = (settings) => {
   runtimePanel.basePath = runtime.base_path || settings.panel_base_path || '/'
   runtimePanel.tls = runtime.tls_enabled
   runtimePanel.timezone = runtime.timezone || settings.timezone || '未知'
+  runtimePanel.recoveryNotice = runtime.recovery_notice || ''
+  runtimePanel.containerPort = runtime.container_port || null
+  runtimePanel.originTLSName = runtime.origin_tls_name || ''
   runtimePanel.tlsWarning = runtime.tls_warning || ''
   runtimePanel.logFallback = Boolean(runtime.log_fallback)
   runtimePanel.logOutput = runtime.log_output || settings.log_path || 'stdout'
@@ -1493,6 +1512,9 @@ const applyDbSettings = (settings) => {
   const runtime = settings?.runtime_database || {}
   runtimeDatabase.driver = normalizeRuntimeDbDriver(runtime.driver || settings?.db_type)
   runtimeDatabase.path = runtime.path || ''
+  runtimeDatabase.lastBackup = runtime.last_verified_backup || ''
+  runtimeDatabase.backupEnabled = runtime.backup_enabled
+  runtimeDatabase.retention = runtime.backup_days
   runtimeDatabase.dsnMasked = runtime.dsn_masked || ''
 }
 
@@ -2353,7 +2375,27 @@ const restartPanel = () => {
       try {
         restarting.value = true
         await api.post('/admin/system/restart-panel', { revision: revision.value }, { silent: true })
-        ElMessage.success('面板重启指令已发送，请稍后重新访问当前页面')
+        ElMessage.info('已提交重启，正在等待服务恢复')
+        const originalRevision = revision.value
+        for (let attempt = 0; attempt < 20; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 1500))
+          try {
+            const response = await api.get('/settings', {
+              timeout: 3000,
+              silent: true,
+            })
+            if (!response?.data?.runtime_panel || response.data.revision === originalRevision) continue
+            await loadGeneralSettings()
+            await loadProtocolSettings()
+            if (runtimePanel.recoveryNotice) ElMessage.warning('已恢复上次正常配置，请核对实际运行状态')
+            else if (runtimePanel.pending.length) ElMessage.warning('服务已启动，仍有待生效配置')
+            else ElMessage.success('已重新连接面板，运行配置已更新')
+            return
+          } catch {
+            // The process is transitioning or the original route is no longer available.
+          }
+        }
+        ElMessage.warning('原地址暂时无法确认重启结果。若修改了地址或路径，请从新入口访问。')
       } catch (error) {
         ElMessage.error('重启失败：' + (extractErrorMessage(error) || '未知错误'))
       } finally {
@@ -2366,11 +2408,7 @@ const restartPanel = () => {
 }
 
 const saveLogSettings = async () => {
-  if (
-    !Number.isInteger(logForm.logRetentionDays) ||
-    logForm.logRetentionDays < 1 ||
-    logForm.logRetentionDays > 365
-  )
+  if (!Number.isInteger(logForm.logRetentionDays) || logForm.logRetentionDays < 1 || logForm.logRetentionDays > 365)
     return ElMessage.warning('日志保留时间应为 1 至 365 天')
   try {
     const response = await saveSection({

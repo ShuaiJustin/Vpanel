@@ -17,6 +17,17 @@
       <span v-else>请在数据库服务端备份</span>
     </section>
     <p
+      v-if="runtime.driver === 'sqlite' && runtime.backupEnabled !== undefined"
+      class="form-tips"
+    >
+      {{ runtime.backupEnabled ? '每日 03:00 自动备份，保留 ' + runtime.retention + ' 天。' : '自动备份已关闭。' }}
+      {{
+        runtime.lastBackup
+          ? '最近通过文件和关联校验的备份为 ' + new Date(runtime.lastBackup).toLocaleString('zh-CN')
+          : '尚无通过双重校验的备份记录。'
+      }}
+    </p>
+    <p
       v-if="backup"
       class="receipt"
       role="status"
@@ -40,7 +51,9 @@
         手动切换
       </li>
     </ol>
-    <p>请先备份并暂停写入。复制完成后仍使用原库，后续写入不会同步。</p>
+    <p>
+      请先备份并暂停写入。复制后仍使用原库，后续写入不会同步。切换后所有用户和管理员需重新登录，原域名订阅保持不变。
+    </p>
     <el-form
       :model="dbForm"
       label-position="top"
@@ -69,6 +82,12 @@
         </el-form-item>
 
         <template v-if="dbForm.dbType !== 'sqlite'">
+          <p
+            class="form-tips"
+            style="grid-column: 1 / -1"
+          >
+            使用 TLS 加密并校验服务器身份。请填写证书覆盖的主机名，并确认面板已信任签发机构。
+          </p>
           <el-form-item label="目标数据库服务器">
             <el-input
               v-model="dbForm.dbHost"
@@ -147,7 +166,10 @@
       class="result"
     >
       <h3>已核对 {{ report.table_count }} 张表，共 {{ report.total_rows }} 行</h3>
-      <p>尚未切换。核对新库后，在部署环境中更新 V_DB_DRIVER 和 V_DB_DSN 并重启容器。请保留原库以便回滚。</p>
+      <p>
+        登录会话已排除，切换后请重新登录。尚未切换。核对新库后，在部署环境中更新 V_DB_DRIVER 和 V_DB_DSN
+        并重启容器。请保留原库以便回滚。
+      </p>
       <details>
         <summary>逐表查看行数</summary>
         <div
@@ -238,8 +260,12 @@ async function execute(task, request) {
 function backupDb() {
   execute('backup', async () => {
     backup.value = null
-    const result = await api.post('/settings/backup-db', {}, { timeout: 180000, silent: true })
+    const result = await api.post('/settings/backup-db', {}, { timeout: 540000, silent: true })
     backup.value = result.data || result
+    if (!backup.value.verified) {
+      backup.value = null
+      throw new Error('备份未通过完整性检查，请勿用于切换')
+    }
   })
 }
 function checkTarget() {
@@ -267,27 +293,23 @@ async function migrateDb() {
   const target = payload.value
   const name = target.sqlite_path || target.db_host + ' · ' + target.db_port + ' / ' + target.db_name
   try {
-    await ElMessageBox.confirm('将快照复制到 ' + name + '。只允许空库，迁移后仍连接原库。', '已备份并暂停写入？', {
-      type: 'warning',
-      confirmButtonText: '确认迁移',
-      cancelButtonText: '取消',
-    })
+    await ElMessageBox.confirm(
+      '将快照复制到 ' + name + '。只允许空库，迁移后仍连接原库。登录会话不迁移，切换到新库后需重新登录。',
+      '已备份并暂停写入？',
+      {
+        type: 'warning',
+        confirmButtonText: '确认迁移',
+        cancelButtonText: '取消',
+      },
+    )
   } catch {
     return
   }
   if (!checked.value || target !== payload.value) return
   execute('migrate', async () => {
-    const result = await api.post(
-      '/settings/migrate-db',
-      { ...target, confirm: true },
-      { timeout: 0, silent: true },
-    )
+    const result = await api.post('/settings/migrate-db', { ...target, confirm: true }, { timeout: 0, silent: true })
     const summary = (result.data || result).report
-    if (
-      !summary?.table_count ||
-      summary.table_count !== summary.tables?.length ||
-      summary.tables.some((t) => t.error)
-    )
+    if (!summary?.table_count || summary.table_count !== summary.tables?.length || summary.tables.some((t) => t.error))
       throw new Error('迁移报告不完整，请核对目标库，暂勿切换')
     dbForm.dbPassword = ''
     checked.value = false

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 
@@ -78,15 +79,21 @@ type AuthSettings struct {
 // the running process. It is returned with system settings for display only;
 // it is not persisted back into the settings table.
 type RuntimeDatabaseInfo struct {
-	Driver    string `json:"driver"`
-	Path      string `json:"path,omitempty"`
-	DSNMasked string `json:"dsn_masked,omitempty"`
+	LastVerifiedBackup string `json:"last_verified_backup,omitempty"`
+	BackupEnabled      bool   `json:"backup_enabled"`
+	BackupDays         int    `json:"backup_days"`
+	Driver             string `json:"driver"`
+	Path               string `json:"path,omitempty"`
+	DSNMasked          string `json:"dsn_masked,omitempty"`
 }
 
 // RuntimePanelInfo describes how the current process is exposed at runtime.
 // It helps Docker deployments distinguish the internal listen port from the
 // host/public port.
 type RuntimePanelInfo struct {
+	RecoveryNotice  string   `json:"recovery_notice,omitempty"`
+	ContainerPort   int      `json:"container_port,omitempty"`
+	OriginTLSName   string   `json:"origin_tls_name,omitempty"`
 	LogFallback     bool     `json:"log_fallback,omitempty"`
 	TLSWarning      string   `json:"tls_warning,omitempty"`
 	BasePath        string   `json:"base_path"`
@@ -891,6 +898,20 @@ func (s *Service) UpdateSystemSettings(ctx context.Context, settings *SystemSett
 // UpdateSystemSettingsWithOptions persists system settings with selective field groups.
 func (s *Service) UpdateSystemSettingsWithOptions(ctx context.Context, settings *SystemSettings, options UpdateOptions) error {
 	return s.SetMultiple(ctx, systemValues(settings, options))
+}
+
+// ChangedFields returns names only. Audit entries never contain credentials.
+func ChangedFields(before, after *SystemSettings) []string {
+	opts := UpdateOptions{IncludePaymentSettings: true}
+	previous := systemValues(before, opts)
+	names := []string{}
+	for k, v := range systemValues(after, opts) {
+		if previous[k] != v {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // SaveChanges writes only changed values. Persisting inferred defaults here

@@ -8,9 +8,11 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 // TableResult is the per-table outcome of a migration.
@@ -26,6 +28,23 @@ type Report struct {
 	Tables     []TableResult `json:"tables"`
 	TotalRows  int64         `json:"total_rows"`
 	TableCount int           `json:"table_count"`
+	Excluded   []string      `json:"excluded_tables,omitempty"`
+}
+
+// Foreign keys may be disabled on SQLite, including for old imported data.
+// Check inside the same snapshot used by the copy and again before commit.
+func checkReferences(db *gorm.DB, side string) error {
+	if db.Dialector.Name() != "sqlite" {
+		return nil
+	}
+	var count int64
+	if err := db.Raw("SELECT count(*) FROM pragma_foreign_key_check").Row().Scan(&count); err != nil {
+		return fmt.Errorf("%s外键检查失败，请检查表结构", side)
+	}
+	if count > 0 {
+		return fmt.Errorf("%s有 %d 条关联异常，请先修复后再迁移", side, count)
+	}
+	return nil
 }
 
 // CheckTarget must run before any schema changes. This also rejects alternate
@@ -56,15 +75,42 @@ func Migrate(ctx context.Context, src, tgt *gorm.DB, models []any, batchSize int
 	}
 	// Never log INSERT statements containing account data or credentials.
 	tgt = tgt.Session(&gorm.Session{Context: ctx, Logger: logger.Discard})
-	if err := tgt.AutoMigrate(models...); err != nil {
-		return nil, fmt.Errorf("目标库建表失败，请检查数据库兼容性和建表权限")
-	}
+
 	report := &Report{}
 	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
 	if src.Dialector.Name() == "sqlite" {
 		opts = &sql.TxOptions{}
 	}
 	err := src.WithContext(ctx).Transaction(func(snapshot *gorm.DB) error {
+		if err := checkReferences(snapshot, "源库"); err != nil {
+			return err
+		}
+		// Invalidate old sessions at cutover. Never silently omit another table.
+		managed := make(map[string]bool)
+		for _, model := range models {
+			stmt := &gorm.Statement{DB: snapshot}
+			if err := stmt.Parse(model); err != nil {
+				return fmt.Errorf("无法读取源库表结构")
+			}
+			managed[stmt.Schema.Table] = true
+		}
+		tables, err := snapshot.Migrator().GetTables()
+		if err != nil {
+			return fmt.Errorf("无法核对源库表清单")
+		}
+		for _, t := range tables {
+			if managed[t] || snapshot.Dialector.Name() == "sqlite" && strings.HasPrefix(t, "sqlite_") {
+				continue
+			}
+			if t == "auth_sessions" {
+				report.Excluded = append(report.Excluded, t)
+				continue
+			}
+			return fmt.Errorf("源库有未纳入迁移的表 %q，请先核对", t)
+		}
+		if err := tgt.AutoMigrate(models...); err != nil {
+			return fmt.Errorf("目标库建表失败，请检查数据库兼容性和建表权限")
+		}
 		return tgt.Transaction(func(tx *gorm.DB) error {
 			seen := map[string]bool{}
 			for _, model := range models {
@@ -77,7 +123,7 @@ func Migrate(ctx context.Context, src, tgt *gorm.DB, models []any, batchSize int
 					continue
 				}
 				seen[table] = true
-				count, err := copyTable(snapshot, tx, table, batchSize)
+				count, err := copyTable(snapshot, tx, table, batchSize, stmt.Schema)
 				if err != nil {
 					return fmt.Errorf("%s 复制失败，%w", table, err)
 				}
@@ -92,7 +138,7 @@ func Migrate(ctx context.Context, src, tgt *gorm.DB, models []any, batchSize int
 				report.TableCount++
 				report.TotalRows += count
 			}
-			return nil
+			return checkReferences(tx, "目标库")
 		})
 	}, opts)
 	if err != nil {
@@ -101,7 +147,7 @@ func Migrate(ctx context.Context, src, tgt *gorm.DB, models []any, batchSize int
 	return report, nil
 }
 
-func copyTable(src, tgt *gorm.DB, table string, batchSize int) (int64, error) {
+func copyTable(src, tgt *gorm.DB, table string, batchSize int, model *schema.Schema) (int64, error) {
 	var total, actual int64
 	if err := src.Table(table).Count(&total).Error; err != nil {
 		return 0, fmt.Errorf("无法读取源表行数")
@@ -139,7 +185,24 @@ func copyTable(src, tgt *gorm.DB, table string, batchSize int) (int64, error) {
 			}
 			row := make(map[string]any, len(cols))
 			for i, key := range cols {
-				row[key] = values[i]
+				value := values[i]
+				if data, ok := value.([]byte); ok {
+					value = append([]byte{}, data...)
+				}
+				if field := model.FieldsByDBName[key]; field != nil && src.Dialector.Name() != tgt.Dialector.Name() {
+					if field.DataType == schema.Bool {
+						switch v := value.(type) {
+						case int64:
+							value = v != 0
+						case []byte:
+							value = string(v) == "1" || string(v) == "true"
+						}
+					}
+					if v, ok := value.(time.Time); ok && tgt.Dialector.Name() == "mysql" && v.IsZero() {
+						value = nil
+					}
+				}
+				row[key] = value
 			}
 			batch = append(batch, row)
 			if len(batch) == batchSize {

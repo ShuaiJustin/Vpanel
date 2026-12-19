@@ -763,7 +763,7 @@ const handleDelete = async (row) => {
   }
   try {
     await ElMessageBox.confirm(
-      `确定要删除用户 ${row.username} 吗？`,
+      `删除后将注销 ${row.username} 的登录并清理订阅和代理。历史订单和余额流水将保留归档。确定继续吗？`,
       '警告',
       {
         confirmButtonText: '确定',

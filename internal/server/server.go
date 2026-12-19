@@ -2,9 +2,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -72,6 +75,13 @@ func New(
 
 // Start starts the HTTP server.
 func (s *Server) Start() error {
+	// Bind before starting any business schedulers. A duplicate process or an
+	// invalid listen address must fail startup without running background jobs.
+	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.Server.Port))
+	listener, err := prepareListener(s.config, addr)
+	if err != nil {
+		return err
+	}
 	// Create router
 	s.router = api.NewRouter(
 		s.config,
@@ -83,13 +93,6 @@ func (s *Server) Start() error {
 		s.certificateService,
 	)
 
-	// Bind before starting any business schedulers. A duplicate process or an
-	// invalid listen address must fail startup without running background jobs.
-	addr := net.JoinHostPort(s.config.Server.Host, strconv.Itoa(s.config.Server.Port))
-	listener, err := prepareListener(s.config, addr)
-	if err != nil {
-		return err
-	}
 	s.listener = listener
 	if err := os.MkdirAll(s.config.Certificate.StoragePath, 0o750); err != nil {
 		_ = listener.Close()
@@ -110,32 +113,6 @@ func (s *Server) Start() error {
 	s.router.Setup()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.runCancel = cancel
-	s.router.StartNotificationServices(ctx)
-	s.router.StartCommercialScheduler()
-
-	// Start health checker
-	if err := s.router.StartHealthChecker(ctx); err != nil {
-		s.logger.Warn("健康检查服务启动失败，继续启动服务器", logger.Err(err))
-		// 不阻止服务器启动
-	}
-	if err := s.router.StartNodeTrafficResetScheduler(ctx); err != nil {
-		s.logger.Warn("节点流量重置调度器启动失败，继续启动服务器", logger.Err(err))
-	}
-	if err := s.router.StartRuntimeReconciler(ctx); err != nil {
-		s.logger.Warn("运行时巡检器启动失败，继续启动服务器", logger.Err(err))
-	}
-
-	// Certificate expiry/deployment monitoring always runs. The setting only
-	// controls whether ACME renewals are attempted.
-	if err := s.certificateService.StartMonitoring(ctx, s.config.Certificate.AutoRenewEnabled); err != nil {
-		s.logger.Warn("证书监控服务启动失败，继续启动服务器", logger.Err(err))
-	} else {
-		s.logger.Info("证书监控服务已启动",
-			logger.F("auto_renew", s.config.Certificate.AutoRenewEnabled),
-			logger.F("check_interval", s.config.Certificate.CheckInterval),
-			logger.F("renew_threshold", s.config.Certificate.RenewThreshold))
-	}
-
 	// Create HTTP server
 	s.httpServer = &http.Server{
 		Addr:         addr,
@@ -164,6 +141,40 @@ func (s *Server) Start() error {
 			cancel()
 		}
 	}()
+
+	// Do not start jobs or commit the configuration until this exact socket
+	// is serving HTTP (and, for HTTPS, the configured certificate).
+	if err := checkListener(listener.Addr(), s.config.Server); err != nil {
+		cancel()
+		_ = s.httpServer.Close()
+		_ = listener.Close()
+		return fmt.Errorf("panel startup probe: %w", err)
+	}
+	s.router.StartNotificationServices(ctx)
+	s.router.StartCommercialScheduler()
+
+	// Start health checker
+	if err := s.router.StartHealthChecker(ctx); err != nil {
+		s.logger.Warn("健康检查服务启动失败，继续启动服务器", logger.Err(err))
+		// 不阻止服务器启动
+	}
+	if err := s.router.StartNodeTrafficResetScheduler(ctx); err != nil {
+		s.logger.Warn("节点流量重置调度器启动失败，继续启动服务器", logger.Err(err))
+	}
+	if err := s.router.StartRuntimeReconciler(ctx); err != nil {
+		s.logger.Warn("运行时巡检器启动失败，继续启动服务器", logger.Err(err))
+	}
+
+	// Certificate expiry/deployment monitoring always runs. The setting only
+	// controls whether ACME renewals are attempted.
+	if err := s.certificateService.StartMonitoring(ctx, s.config.Certificate.AutoRenewEnabled); err != nil {
+		s.logger.Warn("证书监控服务启动失败，继续启动服务器", logger.Err(err))
+	} else {
+		s.logger.Info("证书监控服务已启动",
+			logger.F("auto_renew", s.config.Certificate.AutoRenewEnabled),
+			logger.F("check_interval", s.config.Certificate.CheckInterval),
+			logger.F("renew_threshold", s.config.Certificate.RenewThreshold))
+	}
 
 	return nil
 }
@@ -288,4 +299,45 @@ func (s *Server) Address() string {
 // IsRunning returns true if the server is running.
 func (s *Server) IsRunning() bool {
 	return s.httpServer != nil
+}
+
+// A probe uses only the bound socket, never DNS for the public URL or a proxy.
+func checkListener(addr net.Addr, cfg config.ServerConfig) error {
+	ip := addr.(*net.TCPAddr)
+	host := ip.IP.String()
+	if ip.IP.IsUnspecified() {
+		host = "127.0.0.1"
+		if ip.IP.To4() == nil {
+			host = "::1"
+		}
+	}
+	scheme := "http"
+	transport := &http.Transport{DisableKeepAlives: true}
+	if cfg.TLSCert != "" {
+		scheme = "https"
+		pair, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			return err
+		}
+		// Pin the configured leaf, including self-signed origin certificates.
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true,
+			VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+				if len(raw) == 0 || !bytes.Equal(raw[0], pair.Certificate[0]) {
+					return fmt.Errorf("unexpected origin certificate")
+				}
+				return nil
+			},
+		}
+	}
+	client := http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(scheme + "://" + net.JoinHostPort(host, strconv.Itoa(ip.Port)) + "/health")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("\"status\":\"ok\"")) {
+		return fmt.Errorf("health check failed (%d)", resp.StatusCode)
+	}
+	return nil
 }

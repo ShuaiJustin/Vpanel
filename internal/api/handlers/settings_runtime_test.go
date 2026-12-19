@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -195,6 +196,9 @@ func TestSettingsDatabasePreflight(t *testing.T) {
 	}
 	for _, driver := range []string{"postgres", "mysql"} {
 		cfg, err := buildDatabaseTestConfig(TestDatabaseRequest{DBType: driver, DBHost: "2001:db8::1", DBUser: "admin", DBPassword: "edit me@tcp(test)/secret", DBName: "vpanel"})
+		if err == nil && !(strings.Contains(cfg.DSN, "tls=true") || strings.Contains(cfg.DSN, "sslmode=verify-full")) {
+			t.Fatal("missing verified TLS", driver)
+		}
 		if err != nil || !strings.Contains(cfg.DSN, "[2001:db8::1]") || strings.Contains(buildCutoverInstruction(cfg)["V_DB_DSN"], "secret") {
 			t.Fatal("invalid or exposed DSN", driver, err)
 		}
@@ -277,6 +281,9 @@ func TestSettingsRenewalAndRestartGuard(t *testing.T) {
 		}
 	}
 	issue(1)
+	if err := settings.CheckOriginCertificate(cfg.Server.TLSCert, cfg.Server.TLSKey, "https://unrelated.invalid"); err == nil {
+		t.Fatal("unrelated domain accepted")
+	}
 	h.WithRuntimePanelConfig(cfg)
 	get := func() map[string]any { return callRuntime(t, h.GetSettings, "", 200)["data"].(map[string]any) }
 	panel := func() map[string]any { return get()["runtime_panel"].(map[string]any) }
@@ -314,4 +321,26 @@ func TestSettingsRenewalAndRestartGuard(t *testing.T) {
 	if restarts != 1 {
 		t.Fatal("restarted after failed check")
 	}
+}
+
+func TestSettingsListenPreflight(t *testing.T) {
+	h := setupRuntimeHandler(t)
+	h.runtime.PanelAccessIP = "127.0.0.1"
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	callRuntime(t, h.UpdateSettings, fmt.Sprintf(`{"panel_port":%d}`, port), 400)
+	current := callRuntime(t, h.GetSettings, "", 200)["data"].(map[string]any)
+	if current["panel_port"] != float64(9350) {
+		t.Fatal("bad port saved")
+	}
+	t.Setenv("VPANEL_PUBLISH_PORT", "13212")
+	t.Setenv("V_SERVER_PORT", "9350")
+	h.runtime.PanelAccessIP = "0.0.0.0"
+	callRuntime(t, h.UpdateSettings, `{"panel_port":9351}`, 400)
+	callRuntime(t, h.UpdateSettings, `{"panel_access_ip":"localhost"}`, 400)
+	callRuntime(t, h.UpdateSettings, `{"panel_port":9350,"panel_access_ip":"0.0.0.0"}`, 200)
 }

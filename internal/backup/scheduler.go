@@ -145,6 +145,7 @@ func (s *Scheduler) Prune() (int, error) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(backupDir, name)); err == nil {
+			_ = os.Remove(filepath.Join(backupDir, name+".verified"))
 			removed++
 		}
 	}

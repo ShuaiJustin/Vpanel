@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -121,7 +120,8 @@ func main() {
 	// without this step those fields are ignored. config.yaml still acts as
 	// the fallback (only set fields override).
 	previousOutput := cfg.Log.Output
-	applyStartupOverridesFromSettings(cfg, settings.NewService(repos.Settings), log)
+	panelSettings := settings.NewService(repos.Settings)
+	applyStartupOverridesFromSettings(cfg, panelSettings, log)
 	if cfg.Log.Output != previousOutput {
 		log = logger.New(logger.Config{Level: cfg.Log.Level, Format: cfg.Log.Format, Output: cfg.Log.Output})
 	} else {
@@ -195,10 +195,33 @@ func main() {
 	// Create and start server
 	srv := server.New(cfg, log, authService, proxyManager, repos, logService)
 
-	if err := srv.Start(); err != nil {
-		cleanupCancel()
-		log.Error("failed to start server", logger.F("error", err))
-		os.Exit(1)
+	endpoint := settings.PanelEndpoint(cfg.Server)
+	startErr := endpoint.Validate()
+	if startErr == nil {
+		startErr = srv.Start()
+	}
+	recovered := false
+	if startErr != nil {
+		log.Error("panel listener failed", logger.Err(startErr))
+		prior, ok := panelSettings.LastHealthyEndpoint(cleanupCtx)
+		if !ok || prior == endpoint {
+			cleanupCancel()
+			os.Exit(1)
+		}
+		prior.Apply(&cfg.Server)
+		cfg.Server.RecoveryNotice = "新监听配置未通过启动检查，已自动恢复上次正常配置。请核对监听地址、端口和证书。"
+		srv = server.New(cfg, log, authService, proxyManager, repos, logService)
+		if err := srv.Start(); err != nil {
+			cleanupCancel()
+			log.Error("previous listener failed", logger.Err(err))
+			os.Exit(1)
+		}
+		recovered = true
+		endpoint = prior
+		log.Warn("restored last healthy panel endpoint")
+	}
+	if err := panelSettings.RecordEndpoint(cleanupCtx, endpoint, recovered); err != nil {
+		log.Error("failed to persist healthy endpoint", logger.Err(err))
 	}
 
 	logService.StartCleanupScheduler(cleanupCtx)
@@ -207,12 +230,7 @@ func main() {
 	// can opt out if they're running their own backup tooling (Litestream,
 	// volume snapshots, etc.).
 	if os.Getenv("VPANEL_BACKUP_ENABLED") != "0" && (cfg.Database.Driver == "" || strings.EqualFold(cfg.Database.Driver, "sqlite")) {
-		retention := 14
-		if v := strings.TrimSpace(os.Getenv("VPANEL_BACKUP_RETENTION_DAYS")); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				retention = n
-			}
-		}
+		retention := backup.RetentionDays()
 		dbPath := os.Getenv("V_DB_PATH")
 		if dbPath == "" {
 			dbPath = cfg.Database.DSN
@@ -279,7 +297,7 @@ func snapshotBeforeSQLiteMigration(db *database.Database) error {
 			fmt.Sprintf("pre-migration-v%d-%d.db", sqliteSchemaVersion, time.Now().UnixNano()))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		return backup.CreateSQLiteSnapshot(ctx, attached.File, snapshot)
+		return backup.CreateRecoverySnapshot(ctx, attached.File, snapshot)
 	}
 	return nil
 }

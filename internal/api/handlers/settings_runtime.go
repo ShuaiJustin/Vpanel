@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ func matchesRevision(c *gin.Context, revision, actual string) bool {
 func (h *SettingsHandler) WithRuntimePanelConfig(cfg *config.Config) *SettingsHandler {
 	server := cfg.Server
 	h.failedLogOutput = cfg.Log.UnavailableOutput
+	h.recoveryNotice = cfg.Server.RecoveryNotice
 	h.startupCertDigest = [32]byte{}
 	if server.TLSCert != "" && server.TLSKey != "" {
 		h.startupCertDigest, _ = panelCertDigest(server.TLSCert, server.TLSKey)
@@ -103,6 +105,9 @@ func (h *SettingsHandler) describeRuntime(info *settings.RuntimePanelInfo, s *se
 	if r == nil || s == nil {
 		return
 	}
+	info.RecoveryNotice = h.recoveryNotice
+	info.ContainerPort = settings.MappedPort()
+	info.OriginTLSName = os.Getenv("VPANEL_ORIGIN_TLS_NAME")
 	info.ListenHost, info.ListenPort = r.PanelAccessIP, r.PanelPort
 	info.BasePath, info.Timezone, info.LogOutput = r.PanelBasePath, r.Timezone, r.LogPath
 	info.TLSEnabled = r.PanelCertPath != "" && r.PanelKeyPath != ""
@@ -118,6 +123,9 @@ func (h *SettingsHandler) describeRuntime(info *settings.RuntimePanelInfo, s *se
 	tlsChanged := r.PanelCertPath != s.PanelCertPath || r.PanelKeyPath != s.PanelKeyPath
 	if s.PanelCertPath != "" || s.PanelKeyPath != "" {
 		digest, err := panelCertDigest(s.PanelCertPath, s.PanelKeyPath)
+		if err == nil {
+			err = settings.CheckOriginCertificate(s.PanelCertPath, s.PanelKeyPath, s.PublicURL)
+		}
 		if err != nil {
 			info.TLSWarning = err.Error()
 		} else {
@@ -158,6 +166,47 @@ func validateRuntimeChanges(before, next *settings.SystemSettings) error {
 	}
 	if next.PanelCertPath != "" && (next.PanelCertPath != before.PanelCertPath || next.PanelKeyPath != before.PanelKeyPath) {
 		return validatePanelKeyPair(next.PanelCertPath, next.PanelKeyPath)
+	}
+	return nil
+}
+
+// Probe the proposed endpoint before saving and immediately before stopping.
+func (h *SettingsHandler) preflight(next *settings.SystemSettings) error {
+	if err := settings.CheckOriginCertificate(next.PanelCertPath, next.PanelKeyPath, next.PublicURL); err != nil {
+		return err
+	}
+	if err := settings.CheckMapping(next.PanelAccessIP, next.PanelPort); err != nil {
+		return err
+	}
+	r := h.runtime
+	if r == nil || r.PanelPort == next.PanelPort && r.PanelAccessIP == next.PanelAccessIP {
+		return nil
+	}
+	if r.PanelPort == next.PanelPort {
+		// A wildcard socket can cover the new address. A kernel-assigned port
+		// checks whether the host is local without conflicting with our listener.
+		if ip := net.ParseIP(r.PanelAccessIP); ip != nil && ip.IsUnspecified() {
+			return probeBind(next.PanelAccessIP, 0)
+		}
+		if ip := net.ParseIP(next.PanelAccessIP); ip != nil && ip.IsUnspecified() {
+			return probeBind(next.PanelAccessIP, 0)
+		}
+	}
+	return probeBind(next.PanelAccessIP, next.PanelPort)
+}
+func probeBind(host string, port int) error {
+	l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return fmt.Errorf("无法监听目标地址，请检查本机 IP、端口占用或权限")
+	}
+	return l.Close()
+}
+func (h *SettingsHandler) checkPanelChange(before, next *settings.SystemSettings) error {
+	if err := validateRuntimeChanges(before, next); err != nil {
+		return err
+	}
+	if next.PublicURL != before.PublicURL || next.PanelAccessIP != before.PanelAccessIP || next.PanelPort != before.PanelPort || next.PanelCertPath != before.PanelCertPath || next.PanelKeyPath != before.PanelKeyPath {
+		return h.preflight(next)
 	}
 	return nil
 }
@@ -287,11 +336,9 @@ func (h *SettingsHandler) CheckRestart() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if next.PanelCertPath != "" || next.PanelKeyPath != "" {
-			if err := validatePanelKeyPair(next.PanelCertPath, next.PanelKeyPath); err != nil {
-				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "已取消重启。" + err.Error()})
-				return
-			}
+		if err := h.preflight(next); err != nil {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "已取消重启。" + err.Error()})
+			return
 		}
 		c.Next()
 	}

@@ -36,6 +36,7 @@ import (
 
 // SettingsHandler handles settings-related requests.
 type SettingsHandler struct {
+	recoveryNotice    string
 	settingsMu        sync.Mutex
 	databaseMu        sync.Mutex
 	runtime           *settings.SystemSettings
@@ -597,7 +598,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
-	if err := validateRuntimeChanges(before, currentSettings); err != nil {
+	if err := h.checkPanelChange(before, currentSettings); err != nil {
 		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
 		return
 	}
@@ -685,6 +686,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 			Username:     c.GetString("username"),
 			Action:       monitor.ActionSettingsUpdate,
 			ResourceType: monitor.ResourceSettings,
+			Details:      map[string]any{"fields": settings.ChangedFields(before, currentSettings)},
 			IPAddress:    c.ClientIP(),
 			UserAgent:    c.Request.UserAgent(),
 			RequestID:    c.GetString("request_id"),
@@ -923,13 +925,13 @@ func buildDatabaseTestConfig(req TestDatabaseRequest) (*database.Config, error) 
 		if port == 0 {
 			port = 3306
 		}
-		cfg.DSN = fmt.Sprintf("%s:%s@tcp(%s)/%s?charset=utf8mb4&parseTime=True&loc=Local&timeout=10s", user, req.DBPassword, net.JoinHostPort(host, strconv.Itoa(port)), url.PathEscape(name))
+		cfg.DSN = fmt.Sprintf("%s:%s@tcp(%s)/%s?charset=utf8mb4&parseTime=True&loc=Local&timeout=10s&tls=true", user, req.DBPassword, net.JoinHostPort(host, strconv.Itoa(port)), url.PathEscape(name))
 	case "postgres", "postgresql":
 		cfg.Driver = "postgres"
 		if port == 0 {
 			port = 5432
 		}
-		uri := url.URL{Scheme: "postgres", User: url.UserPassword(user, req.DBPassword), Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/" + name, RawQuery: "sslmode=disable&connect_timeout=10"}
+		uri := url.URL{Scheme: "postgres", User: url.UserPassword(user, req.DBPassword), Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/" + name, RawQuery: "sslmode=verify-full&connect_timeout=10"}
 		cfg.DSN = uri.String()
 	default:
 		return nil, fmt.Errorf("请选择支持的数据库类型")
@@ -961,6 +963,9 @@ func (h *SettingsHandler) runtimeDatabaseInfo() *settings.RuntimeDatabaseInfo {
 		} else {
 			info.Path = "./data/v.db"
 		}
+		info.BackupEnabled = os.Getenv("VPANEL_BACKUP_ENABLED") != "0"
+		info.BackupDays = backup.RetentionDays()
+		info.LastVerifiedBackup = backup.LastVerified(info.Path)
 		return info
 	}
 
@@ -1323,6 +1328,10 @@ func (h *SettingsHandler) BackupDatabase(c *gin.Context) {
 	backupPath := filepath.Join(backupDir, backupName)
 
 	if err := backup.CreateSQLiteSnapshot(c.Request.Context(), sourcePath, backupPath); err != nil {
+		if problem, ok := err.(*backup.ReferenceError); ok {
+			c.JSON(http.StatusConflict, gin.H{"message": problem.Error(), "verified": false, "reference_errors": problem.Count})
+			return
+		}
 		middleware.RespondWithError(c, errors.NewInternalError("create consistent database backup", err))
 		return
 	}
@@ -1853,7 +1862,9 @@ func (h *SettingsHandler) TestCloudflareDNS(c *gin.Context) {
 func (h *SettingsHandler) BackupSettings(c *gin.Context) {
 	ctx := c.Request.Context()
 
-	backup, err := h.settingsService.Backup(ctx)
+	raw, err := h.settingsService.GetAll(ctx)
+	delete(raw, settings.HealthyEndpointKey)
+	backup, _ := json.Marshal(raw)
 	if err != nil {
 		h.logger.Error("Failed to backup settings", logger.F("error", err))
 		middleware.RespondWithError(c, errors.NewDatabaseError("backup settings", err))
@@ -1899,6 +1910,7 @@ func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
 		return
 	}
 	before := h.effectiveSettings(values)
+	delete(patch, settings.HealthyEndpointKey)
 	for k, v := range patch {
 		values[k] = v
 	}
@@ -1907,7 +1919,7 @@ func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
 		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
 		return
 	}
-	if err := validateRuntimeChanges(before, after); err != nil {
+	if err := h.checkPanelChange(before, after); err != nil {
 		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
 		return
 	}
@@ -1931,6 +1943,10 @@ func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
 		return
 	}
 	if !confirmWhitelistChange(c, before, after) {
+		return
+	}
+	if _, ok := patch["panel_port"]; ok && patch["panel_port"] != strconv.Itoa(after.PanelPort) {
+		middleware.RespondWithError(c, errors.NewValidationError("备份中的面板端口无效", nil))
 		return
 	}
 	if err := h.settingsService.PersistAndApply(ctx, patch, before, after, h.afterSaveHook); err != nil {
@@ -2387,7 +2403,7 @@ func (h *SettingsHandler) ApplyCertificate(c *gin.Context) {
 		return
 	}
 
-	if err := validatePanelKeyPair(certPath, keyPath); err != nil {
+	if err := settings.CheckOriginCertificate(certPath, keyPath, current.PublicURL); err != nil {
 		middleware.RespondWithError(c, errors.NewValidationError(err.Error(), nil))
 		return
 	}
