@@ -124,6 +124,36 @@ describe('settings', () => {
     expect(wrapper.vm.dirty('log')).toBe(true)
     expect(api.put).not.toHaveBeenCalled()
   })
+  it('shows the impact of server edits before saving without exposing secret drafts', async () => {
+    await render()
+    const vm = wrapper.vm
+    expect(wrapper.find('.save-strip.edited').exists()).toBe(false)
+    vm.serverForm.panelPort = 9081
+    vm.serverForm.timezone = 'UTC'
+    await flushPromises()
+    const bar = wrapper.get('.save-strip.edited')
+    expect(bar.text()).toContain('端口、时区需重启后生效')
+    vm.adminForm.currentPassword = 'prefilled-only'
+    expect(vm.dirty('admin')).toBe(false)
+    vm.adminForm.newPassword = 'draft-only'
+    expect(vm.dirty('admin')).toBe(true)
+    expect(bar.text()).not.toContain('draft-only')
+    expect(api.put).not.toHaveBeenCalled()
+  })
+  it('links to the correct section and expands invalid Telegram fields without submitting', async () => {
+    await render()
+    await wrapper.findAll('.jump-link')[1].trigger('click')
+    const vm = wrapper.vm
+    expect(vm.activeName).toBe('email')
+    vm.emailForm.telegramBotUsername = 'too-short'
+    await vm.saveEmailSettings()
+    expect(wrapper.get('.optional-settings').element.open).toBe(true)
+    expect(api.put).not.toHaveBeenCalled()
+    vm.selectSection('admin')
+    vm.adminForm.currentPassword = 'prefilled-only'
+    vm.selectSection('db')
+    expect(vm.adminForm.currentPassword).toBe('')
+  })
   it('does not expose editable defaults during failure', async () => {
     api.get.mockRejectedValueOnce(new Error('offline'))
     await render()

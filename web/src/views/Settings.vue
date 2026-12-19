@@ -1,40 +1,31 @@
 <template>
   <div class="settings-container">
-    <AdminStickyChrome>
-      <div :class="isMobile ? 'settings-mobile-header' : 'page-header'">
-        <div
-          v-if="!isMobile"
-          class="page-heading"
+    <header class="settings-heading">
+      <h1 v-if="!isMobile">
+        系统设置
+      </h1>
+      <button
+        v-else-if="generalState === 'ready'"
+        type="button"
+        class="summary-toggle"
+        :aria-expanded="showSummary"
+        @click="showSummary = !showSummary"
+      >
+        运行状态 <el-icon><ArrowDown /></el-icon>
+      </button>
+      <div class="refresh-row">
+        <span v-if="generalState === 'ready'">{{
+          dirtyLabels.length ? dirtyLabels.length + ' 个分区未保存' : '读取于 ' + readAt
+        }}</span>
+        <el-button
+          :disabled="busy || generalState === 'loading'"
+          :icon="Refresh"
+          @click="reload"
         >
-          <h1>系统设置</h1>
-          <p class="page-subtitle">
-            维护面板、数据库、邮件和核心运行参数
-          </p>
-        </div>
-        <div class="refresh-row">
-          <button
-            v-if="isMobile && generalState === 'ready'"
-            type="button"
-            class="summary-toggle"
-            :aria-expanded="showSummary"
-            @click="showSummary = !showSummary"
-          >
-            {{ showSummary ? '收起状态' : '运行状态' }}
-            <el-icon><ArrowDown /></el-icon>
-          </button>
-          <span v-if="generalState === 'ready'">{{
-            dirtyLabels.length ? dirtyLabels.length + ' 个分区未保存' : '读取于 ' + readAt
-          }}</span>
-          <el-button
-            :disabled="busy || generalState === 'loading'"
-            :icon="Refresh"
-            @click="reload"
-          >
-            重新加载
-          </el-button>
-        </div>
+          重新加载
+        </el-button>
       </div>
-    </AdminStickyChrome>
+    </header>
     <el-skeleton
       v-if="generalState === 'loading'"
       :rows="7"
@@ -49,21 +40,6 @@
       description="请重新加载。读取成功前，暂时无法编辑配置。"
     />
     <template v-else>
-      <div
-        v-show="!isMobile || showSummary"
-        class="runtime-strip"
-        aria-label="当前运行状态"
-      >
-        <div
-          v-for="item in indicators"
-          :key="item.title"
-        >
-          <el-icon><component :is="item.icon" /></el-icon>
-          <div>
-            <span>{{ item.title }}</span><strong>{{ item.value }}</strong>
-          </div>
-        </div>
-      </div>
       <el-alert
         v-if="!canWrite"
         title="当前账号只有查看权限"
@@ -102,7 +78,10 @@
           重启面板
         </el-button>
       </div>
-      <div class="settings-layout">
+      <div
+        ref="sheet"
+        class="settings-layout"
+      >
         <nav
           class="settings-nav"
           aria-label="设置分区"
@@ -116,78 +95,77 @@
             @click="selectSection(item.key)"
           >
             <el-icon><component :is="item.icon" /></el-icon>
-            <span>{{ item.title }}</span>
+            <span>{{ isMobile ? item.title : item.label }}</span>
             <i
               v-if="dirty(item.key)"
               aria-label="未保存"
             />
           </button>
         </nav>
-        <article
-          ref="sheet"
-          class="settings-sheet"
+
+        <aside
+          v-show="isMobile && showSummary"
+          class="runtime-strip mobile-runtime"
         >
-          <div class="sheet-header">
+          <div
+            v-for="item in indicators"
+            :key="item.title"
+          >
+            <span>{{ item.title }}</span><strong>{{ item.value }}</strong>
+          </div>
+        </aside>
+        <article
+          class="settings-sheet"
+          :class="'section-' + activeName"
+        >
+          <div
+            v-if="!['server', 'email', 'db'].includes(activeName)"
+            class="sheet-header"
+          >
             <div>
               <h2>{{ selected.heading }}</h2>
               <p>{{ selected.note }}</p>
             </div>
-            <el-button
-              v-if="dirty(activeName)"
-              :disabled="busy"
-              @click="discardSection"
-            >
-              撤销修改
-            </el-button>
           </div>
           <div
             :inert="busy"
             :aria-busy="busy"
           >
-            <div v-show="activeName === 'server'">
+            <div
+              v-show="activeName === 'server'"
+              class="server-columns"
+            >
               <el-form
                 :model="serverForm"
                 :disabled="!canWrite"
-                :label-position="settingsLabelPosition"
-                :label-width="settingsLabelWidth"
-                class="settings-form"
+                label-position="top"
+                class="settings-form server-form"
+                @submit.prevent
               >
-                <dl class="panel-runtime">
-                  <div>
-                    <dt>公开地址</dt>
-                    <dd>{{ runtimePublicUrlLabel }}</dd>
+                <section class="form-block">
+                  <h2>站点信息</h2>
+                  <div class="field-pair">
+                    <el-form-item label="站点名称">
+                      <el-input
+                        v-model="serverForm.siteName"
+                        placeholder="V Panel"
+                      />
+                    </el-form-item>
+                    <el-form-item label="服务时区">
+                      <el-select
+                        v-model="serverForm.timezone"
+                        filterable
+                        style="width: 100%"
+                      >
+                        <el-option
+                          v-for="zone in timezones"
+                          :key="zone"
+                          :value="zone"
+                          :label="zone === 'Local' ? '跟随服务器时区' : zone"
+                        />
+                      </el-select>
+                    </el-form-item>
                   </div>
-                  <div>
-                    <dt>端口映射</dt>
-                    <dd>{{ runtimePortMappingLabel }}</dd>
-                  </div>
-                  <div>
-                    <dt>当前基础路径</dt>
-                    <dd>{{ runtimePanel.basePath }}</dd>
-                  </div>
-                  <div>
-                    <dt>服务时区</dt>
-                    <dd>{{ runtimePanel.timezone }}</dd>
-                  </div>
-                </dl>
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        站点信息
-                      </h3>
-                      <p class="settings-section__description">
-                        设置面板展示的名称和说明
-                      </p>
-                    </div>
-                  </div>
-
-                  <el-form-item label="站点名称">
-                    <el-input
-                      v-model="serverForm.siteName"
-                      placeholder="V Panel"
-                    />
-                  </el-form-item>
                   <el-form-item label="站点描述">
                     <el-input
                       v-model="serverForm.siteDescription"
@@ -195,94 +173,64 @@
                     />
                   </el-form-item>
                 </section>
-
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        对外访问
-                      </h3>
-                      <p class="settings-section__description">
-                        用于远程部署、订阅链接、邀请链接和浏览器跨域访问
-                      </p>
-                    </div>
+                <section class="form-block">
+                  <h2>访问地址</h2>
+                  <div class="field-pair wide-first">
+                    <el-form-item label="对外访问地址">
+                      <el-input
+                        v-model="serverForm.publicUrl"
+                        placeholder="https://panel.example.com:13212"
+                      />
+                    </el-form-item>
+                    <el-form-item label="URL 基础路径">
+                      <el-input
+                        v-model="serverForm.panelBasePath"
+                        placeholder="/"
+                      />
+                    </el-form-item>
                   </div>
-
-                  <el-form-item label="对外访问地址">
-                    <el-input
-                      v-model="serverForm.publicUrl"
-                      placeholder="https://panel.example.com:13212"
-                    />
-                    <div class="form-tips">
-                      填浏览器和节点实际访问的 Origin：协议 + 域名/IP + 可选端口，不填写路径
-                    </div>
-                  </el-form-item>
-                  <el-form-item label="URL 基础路径">
-                    <el-input
-                      v-model="serverForm.panelBasePath"
-                      placeholder="/"
-                    />
-                    <div class="form-tips">
-                      默认 /。如面板挂在反向代理的 /vpanel 下，这里填写 /vpanel
-                    </div>
-                  </el-form-item>
+                  <p class="field-caption">
+                    此地址用于订阅和邀请链接。反向代理的子路径请单独填写。
+                  </p>
                   <el-form-item label="允许的浏览器来源">
                     <el-input
                       v-model="serverForm.corsOrigins"
                       type="textarea"
                       :rows="2"
-                      placeholder="https://panel.example.com:13212"
+                      placeholder="多个来源用逗号或换行分隔"
                     />
-                    <div class="form-tips">
-                      CORS Origin
-                      列表，通常与对外访问地址一致；多个来源可用逗号或换行分隔。公网环境建议明确填写来源，留空时保持兼容模式
-                    </div>
                   </el-form-item>
-                </section>
-
-                <section class="settings-section">
                   <el-collapse
                     v-model="serverAdvancedSections"
                     class="advanced-collapse"
                   >
                     <el-collapse-item name="listen">
                       <template #title>
-                        <span class="advanced-collapse-title">服务监听（高级）</span>
+                        <span class="advanced-collapse-title">监听地址与端口</span>
                       </template>
-                      <el-form-item label="监听地址">
-                        <el-input
-                          v-model="serverForm.panelListenIP"
-                          placeholder="0.0.0.0"
-                        />
-                        <div class="form-tips">
-                          容器内应用绑定地址。Docker 部署通常保持 0.0.0.0
-                        </div>
-                      </el-form-item>
-                      <el-form-item label="监听端口">
-                        <el-input-number
-                          v-model="serverForm.panelPort"
-                          :min="1"
-                          :max="65535"
-                        />
-                        <div class="form-tips">
-                          修改后还需同步调整 Docker 端口映射或反向代理，重启前请核对。
-                        </div>
-                      </el-form-item>
+                      <div class="field-pair">
+                        <el-form-item label="监听地址">
+                          <el-input
+                            v-model="serverForm.panelListenIP"
+                            placeholder="0.0.0.0"
+                          />
+                        </el-form-item>
+                        <el-form-item label="监听端口">
+                          <el-input-number
+                            v-model="serverForm.panelPort"
+                            :min="1"
+                            :max="65535"
+                          />
+                        </el-form-item>
+                      </div>
+                      <p class="form-tips">
+                        重启前请同步核对 Docker 端口映射和反向代理配置。
+                      </p>
                     </el-collapse-item>
                   </el-collapse>
                 </section>
-
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        HTTPS / TLS（可选）
-                      </h3>
-                      <p class="settings-section__description">
-                        直接在面板应用内启用 HTTPS；使用反向代理终止 TLS 时可留空
-                      </p>
-                    </div>
-                  </div>
+                <section class="form-block">
+                  <h2>面板证书 <span class="plain-note">由反向代理处理 HTTPS 时可留空</span></h2>
                   <el-form-item label="选择证书">
                     <div
                       v-if="certificateError"
@@ -327,89 +275,89 @@
                         应用并保存
                       </el-button>
                     </div>
-                    <div class="form-tips">
-                      选择一个已申请的证书后点"应用并保存"，系统会自动把证书写入文件并填到下方路径。重启面板后生效。
-                    </div>
                   </el-form-item>
-                  <el-form-item label=" ">
-                    <button
-                      type="button"
-                      class="manual-cert-toggle-link"
-                      @click="showManualCertPaths = !showManualCertPaths"
-                    >
-                      {{ showManualCertPaths ? '收起' : '展开' }}手动填写路径（高级 / 外部证书）
-                    </button>
-                  </el-form-item>
-                  <template v-if="showManualCertPaths">
+                  <button
+                    type="button"
+                    class="manual-cert-toggle-link"
+                    :aria-expanded="showManualCertPaths"
+                    @click="showManualCertPaths = !showManualCertPaths"
+                  >
+                    {{ showManualCertPaths ? '收起手动路径' : '手动填写证书和私钥路径' }}
+                  </button><template v-if="showManualCertPaths">
                     <el-form-item label="TLS 证书路径">
                       <el-input
                         v-model="serverForm.panelCertPath"
                         placeholder="/app/certs/fullchain.pem"
                       />
-                      <div class="form-tips">
-                        容器内的证书文件路径。把证书放到宿主机的
-                        <code>deployments/docker/certs/</code> 后，对应容器内
-                        <code>/app/certs/</code>
-                      </div>
                     </el-form-item>
                     <el-form-item label="TLS 私钥路径">
                       <el-input
                         v-model="serverForm.panelKeyPath"
                         placeholder="/app/certs/privkey.pem"
                       />
-                      <div class="form-tips">
-                        同上。两个路径都填且文件存在时，重启后面板自动切到 HTTPS；只填一个会被保存校验拒绝
-                      </div>
                     </el-form-item>
                   </template>
+                  <p class="form-tips">
+                    证书和私钥需成对填写，保存并重启后生效。
+                  </p>
                 </section>
-
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        运行环境
-                      </h3>
-                    </div>
-                  </div>
-                  <el-form-item label="服务时区">
-                    <el-select
-                      v-model="serverForm.timezone"
-                      filterable
-                      style="width: 100%"
-                    >
-                      <el-option
-                        v-for="zone in timezones"
-                        :key="zone"
-                        :value="zone"
-                        :label="zone === 'Local' ? '跟随服务器时区' : zone"
-                      />
-                    </el-select>
-                    <div class="form-tips">
-                      重启后生效，影响服务日志和定时任务。
-                    </div>
-                  </el-form-item>
-                </section>
-                <el-divider />
-                <el-form-item class="form-actions-row">
-                  <el-button
-                    type="primary"
-                    :disabled="!changed('server')"
-                    @click="saveServerSettings"
-                  >
-                    保存服务器配置
-                  </el-button>
-                  <el-button
-                    type="warning"
-                    :disabled="dirtyLabels.length > 0 || !!runtimePanel.tlsWarning"
-                    @click="restartPanel"
-                  >
-                    重启面板
-                  </el-button>
-                </el-form-item>
               </el-form>
+              <aside class="runtime-strip server-aside">
+                <h2>
+                  <el-icon><Monitor /></el-icon>当前运行状态
+                </h2>
+                <dl>
+                  <div>
+                    <dt>公开地址</dt>
+                    <dd>{{ runtimePublicUrlLabel }}</dd>
+                  </div>
+                  <div>
+                    <dt>监听地址</dt>
+                    <dd>{{ runtimeListenLabel }}</dd>
+                  </div>
+                  <div>
+                    <dt>端口映射</dt>
+                    <dd>{{ runtimePortMappingLabel }}</dd>
+                  </div>
+                  <div>
+                    <dt>基础路径</dt>
+                    <dd>{{ runtimePanel.basePath }}</dd>
+                  </div>
+                  <div>
+                    <dt>时区</dt>
+                    <dd>{{ runtimePanel.timezone }}</dd>
+                  </div>
+                  <div>
+                    <dt>面板直连</dt>
+                    <dd>{{ indicators[1].value }}</dd>
+                  </div>
+                </dl>
+                <button
+                  class="jump-link"
+                  type="button"
+                  @click="selectSection('db')"
+                >
+                  <el-icon><Coin /></el-icon>数据库<strong>{{ runtimeDatabaseLabel }}</strong><el-icon><ArrowRight /></el-icon>
+                </button>
+                <button
+                  class="jump-link"
+                  type="button"
+                  @click="selectSection('email')"
+                >
+                  <el-icon><Message /></el-icon>邮件通知<strong>{{ smtpConfigured ? '已配置' : '未配置' }}</strong><el-icon><ArrowRight /></el-icon>
+                </button>
+                <p class="form-tips">
+                  修改监听、基础路径、跨域来源、时区或证书后，需要重启面板。
+                </p>
+                <el-button
+                  v-if="canWrite && !pending.length"
+                  :disabled="dirtyLabels.length > 0 || !!runtimePanel.tlsWarning"
+                  @click="restartPanel"
+                >
+                  重启面板
+                </el-button>
+              </aside>
             </div>
-
             <div v-show="activeName === 'tunnel'">
               <el-form
                 :model="tunnelForm"
@@ -418,225 +366,212 @@
                 :label-width="settingsLabelWidth"
                 class="settings-form"
               >
-                <el-alert
-                  type="info"
-                  :closable="false"
-                  show-icon
-                  class="settings-note"
-                >
-                  <template #title>
-                    Cloudflare Tunnel 模式通过
-                    <code>cloudflared</code>
-                    将本机回环端口安全暴露到公网，无需开放源站端口或维护源站 TLS 证书。
-                  </template>
-                </el-alert>
-
-                <el-alert
-                  v-if="serverForm.panelCertPath"
-                  type="warning"
-                  :closable="false"
-                  show-icon
-                  class="settings-note"
-                >
-                  <template #title>
-                    检测到「服务器配置」已启用应用内 TLS（<code>{{ serverForm.panelCertPath }}</code>）。使用 Cloudflare Tunnel 时建议清空应用内 TLS 由 Cloudflare 终止 HTTPS，或在 Tunnel
-                    Public Hostname 中将 Service 协议改为 <code>https://</code> 并开启 No TLS
-                    Verify，否则回源会报 502。
-                  </template>
-                </el-alert>
-
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        当前配置与运行状态
-                      </h3>
-                      <p class="settings-section__description">
-                        自动汇总已保存的 Tunnel 配置、环境变量 Token 与当前面板转发目标
-                      </p>
-                    </div>
-                  </div>
-
-                  <div class="runtime-summary-grid">
-                    <div class="runtime-summary-item">
-                      <span class="runtime-summary-label">Tunnel 状态</span>
-                      <strong class="runtime-summary-value">{{ runtimeTunnelStatusLabel }}</strong>
-                    </div>
-                    <div class="runtime-summary-item">
-                      <span class="runtime-summary-label">Token 状态（脱敏预览）</span>
-                      <strong class="runtime-summary-value">{{ runtimeTunnelTokenLabel }}</strong>
-                    </div>
-                    <div class="runtime-summary-item">
-                      <span class="runtime-summary-label">生效公网地址</span>
-                      <strong class="runtime-summary-value">{{ runtimeTunnelPublicUrlLabel }}</strong>
-                    </div>
-                    <div class="runtime-summary-item">
-                      <span class="runtime-summary-label">源站转发目标</span>
-                      <strong class="runtime-summary-value">{{ runtimeTunnelOriginLabel }}</strong>
-                    </div>
-                  </div>
-                </section>
-
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        基础配置
-                      </h3>
-                      <p class="settings-section__description">
-                        保存 Token 与公网域名，可选自动联动面板对外访问地址与 CORS 来源
-                      </p>
-                    </div>
-                  </div>
-
-                  <el-form-item label="启用 Cloudflare Tunnel">
-                    <el-switch v-model="tunnelForm.enabled" />
-                  </el-form-item>
-
-                  <el-form-item label="运行模式">
-                    <el-radio-group v-model="tunnelForm.mode">
-                      <el-radio value="host">
-                        宿主机 cloudflared 服务
-                      </el-radio>
-                      <el-radio value="docker">
-                        Docker Compose Sidecar
-                      </el-radio>
-                    </el-radio-group>
-                    <div class="form-tips">
-                      宿主机模式指向
-                      <code>http://127.0.0.1:{{
-                        runtimePanel.publishPort || runtimePanel.listenPort || 8080
-                      }}</code>；Docker Sidecar 模式指向
-                      <code>http://v-panel:{{ runtimePanel.listenPort || 8080 }}</code>
-                    </div>
-                  </el-form-item>
-
-                  <el-form-item label="隧道公网地址">
-                    <el-input
-                      v-model="tunnelForm.publicUrl"
-                      placeholder="https://panel.example.com"
-                    />
-                    <div class="form-tips">
-                      填写在 Cloudflare Zero Trust → Networks → Tunnels 中配置的 Public Hostname（必须为
-                      https://，不含路径）
-                    </div>
-                  </el-form-item>
-
-                  <el-form-item label="Tunnel Token">
-                    <el-input
-                      v-model="tunnelForm.token"
-                      type="password"
-                      show-password
-                      :placeholder="
-                        tunnelForm.tokenConfigured
-                          ? '已配置，留空则保持不变'
-                          : runtimeTunnel.tokenSource === 'env'
-                            ? '已由环境变量配置，如需在面板覆盖请在此填写'
-                            : '粘贴 Cloudflare Tunnel Token（eyJhIjoi...）'
-                      "
-                    />
-                    <div
-                      v-if="tunnelForm.tokenConfigured"
-                      class="form-tips"
-                    >
-                      <el-checkbox v-model="tunnelForm.clearToken">
-                        清除已保存的 Tunnel Token
-                      </el-checkbox>
-                    </div>
-                  </el-form-item>
-
-                  <el-form-item label="自动联动公网地址">
-                    <el-switch v-model="tunnelForm.autoSyncPublicUrl" />
-                    <div class="form-tips">
-                      启用 Tunnel 且填写公网地址时，保存后自动同步到「服务器配置 →
-                      对外访问地址」并加入「允许的浏览器来源 (CORS)」
-                    </div>
-                  </el-form-item>
-                </section>
-
-                <el-divider />
-                <el-form-item class="form-actions-row">
-                  <el-button
-                    type="primary"
-                    :loading="tunnelForm.saving"
-                    :disabled="!changed('tunnelOnly')"
-                    @click="saveTunnelSettings"
+                <div class="connection-toggle">
+                  <button
+                    type="button"
+                    :aria-pressed="cloudTab === 'dns'"
+                    @click="cloudTab = 'dns'"
                   >
-                    保存 Tunnel 配置
-                  </el-button>
-                  <el-button
-                    type="success"
-                    :loading="tunnelForm.testing"
-                    @click="testTunnelConnection"
+                    域名解析 DNS{{ changed('dns') ? ' •' : '' }}
+                  </button>
+                  <button
+                    type="button"
+                    :aria-pressed="cloudTab === 'tunnel'"
+                    @click="cloudTab = 'tunnel'"
                   >
-                    检测隧道连通性
-                  </el-button>
-                </el-form-item>
+                    Cloudflare Tunnel{{ changed('tunnelOnly') ? ' •' : '' }}
+                  </button>
+                </div>
+                <div v-show="cloudTab === 'tunnel'">
+                  <p
+                    v-if="runtimePanel.tls"
+                    class="form-tips"
+                  >
+                    面板已启用 HTTPS，请核对隧道回源协议及证书域名。
+                  </p>
+                  <section class="settings-section">
+                    <div class="settings-section__header">
+                      <div>
+                        <h3 class="settings-section__title">
+                          当前配置与运行状态
+                        </h3>
+                        <p class="settings-section__description">
+                          自动汇总已保存的 Tunnel 配置、环境变量 Token 与当前面板转发目标
+                        </p>
+                      </div>
+                    </div>
 
-                <el-alert
-                  v-if="tunnelProbeResult"
-                  :type="
-                    tunnelProbeResult.reachable && tunnelProbeResult.via_cloudflare
-                      ? 'success'
-                      : tunnelProbeResult.reachable
-                        ? 'warning'
-                        : 'error'
-                  "
-                  :closable="false"
-                  show-icon
-                  style="margin-bottom: 20px"
-                >
-                  <template #title>
-                    {{ tunnelProbeResult.message }}
-                  </template>
-                  <div style="font-size: 13px; line-height: 1.7">
-                    <div>
-                      检测地址：<code>{{ tunnelProbeResult.checked_url }}</code>
+                    <div class="runtime-summary-grid">
+                      <div class="runtime-summary-item">
+                        <span class="runtime-summary-label">Tunnel 状态</span>
+                        <strong class="runtime-summary-value">{{ runtimeTunnelStatusLabel }}</strong>
+                      </div>
+                      <div class="runtime-summary-item">
+                        <span class="runtime-summary-label">Token 状态（脱敏预览）</span>
+                        <strong class="runtime-summary-value">{{ runtimeTunnelTokenLabel }}</strong>
+                      </div>
+                      <div class="runtime-summary-item">
+                        <span class="runtime-summary-label">生效公网地址</span>
+                        <strong class="runtime-summary-value">{{ runtimeTunnelPublicUrlLabel }}</strong>
+                      </div>
+                      <div class="runtime-summary-item">
+                        <span class="runtime-summary-label">源站转发目标</span>
+                        <strong class="runtime-summary-value">{{ runtimeTunnelOriginLabel }}</strong>
+                      </div>
                     </div>
-                    <div>
-                      HTTP 状态码：<strong>{{ tunnelProbeResult.status_code || '-' }}</strong> · 延迟：<strong>{{ tunnelProbeResult.latency_ms }} ms</strong>
-                    </div>
-                    <div v-if="tunnelProbeResult.cf_ray">
-                      CF-Ray：<code>{{ tunnelProbeResult.cf_ray }}</code>
-                    </div>
-                  </div>
-                </el-alert>
+                  </section>
 
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        部署参考命令
-                      </h3>
-                      <p class="settings-section__description">
-                        以下模板仅使用占位符，不包含明文 Token；复制后替换为你的 Tunnel Token 即可
-                      </p>
+                  <section class="settings-section">
+                    <div class="settings-section__header">
+                      <div>
+                        <h3 class="settings-section__title">
+                          基础配置
+                        </h3>
+                        <p class="settings-section__description">
+                          保存 Token 与公网域名，可选自动联动面板对外访问地址与 CORS 来源
+                        </p>
+                      </div>
                     </div>
+
+                    <el-form-item label="启用 Cloudflare Tunnel">
+                      <el-switch v-model="tunnelForm.enabled" />
+                    </el-form-item>
+
+                    <el-form-item label="运行模式">
+                      <el-radio-group v-model="tunnelForm.mode">
+                        <el-radio value="host">
+                          宿主机 cloudflared 服务
+                        </el-radio>
+                        <el-radio value="docker">
+                          Docker Compose Sidecar
+                        </el-radio>
+                      </el-radio-group>
+                      <div class="form-tips">
+                        宿主机模式指向
+                        <code>http://127.0.0.1:{{ runtimePanel.publishPort || runtimePanel.listenPort || 8080 }}</code>；Docker Sidecar 模式指向
+                        <code>http://v-panel:{{ runtimePanel.listenPort || 8080 }}</code>
+                      </div>
+                    </el-form-item>
+
+                    <el-form-item label="隧道公网地址">
+                      <el-input
+                        v-model="tunnelForm.publicUrl"
+                        placeholder="https://panel.example.com"
+                      />
+                      <div class="form-tips">
+                        填写在 Cloudflare Zero Trust → Networks → Tunnels 中配置的 Public Hostname（必须为
+                        https://，不含路径）
+                      </div>
+                    </el-form-item>
+
+                    <el-form-item label="Tunnel Token">
+                      <el-input
+                        v-model="tunnelForm.token"
+                        autocomplete="new-password"
+                        type="password"
+                        show-password
+                        :placeholder="
+                          tunnelForm.tokenConfigured
+                            ? '已配置，留空则保持不变'
+                            : runtimeTunnel.tokenSource === 'env'
+                              ? '已由环境变量配置，如需在面板覆盖请在此填写'
+                              : '粘贴 Cloudflare Tunnel Token（eyJhIjoi...）'
+                        "
+                      />
+                      <div
+                        v-if="tunnelForm.tokenConfigured"
+                        class="form-tips"
+                      >
+                        <el-checkbox v-model="tunnelForm.clearToken">
+                          清除已保存的 Tunnel Token
+                        </el-checkbox>
+                      </div>
+                    </el-form-item>
+
+                    <el-form-item label="自动联动公网地址">
+                      <el-switch v-model="tunnelForm.autoSyncPublicUrl" />
+                      <div class="form-tips">
+                        启用 Tunnel 且填写公网地址时，保存后自动同步到「服务器配置 →
+                        对外访问地址」并加入「允许的浏览器来源 (CORS)」
+                      </div>
+                    </el-form-item>
+                  </section>
+
+                  <el-divider />
+                  <el-form-item class="form-actions-row">
                     <el-button
-                      size="small"
-                      @click="copyTunnelCommand"
+                      type="primary"
+                      :loading="tunnelForm.saving"
+                      :disabled="!changed('tunnelOnly')"
+                      @click="saveTunnelSettings"
                     >
-                      复制命令
+                      保存 Tunnel 配置
                     </el-button>
-                  </div>
-                  <pre class="tunnel-command-preview">{{ tunnelDeploySnippet }}</pre>
-                </section>
+                    <el-button
+                      type="success"
+                      :loading="tunnelForm.testing"
+                      @click="testTunnelConnection"
+                    >
+                      检测隧道连通性
+                    </el-button>
+                  </el-form-item>
 
-                <el-divider />
-
-                <section class="settings-section">
-                  <div class="settings-section__header">
-                    <div>
-                      <h3 class="settings-section__title">
-                        Cloudflare 自动接入域名（DNS）
-                      </h3>
-                      <p class="settings-section__description">
-                        用于「节点管理」自动创建与同步 node-&lt;ID&gt;.主域名（支持 IPv4 A + IPv6 AAAA
-                        双栈），同时供 ACME 证书申请复用；保存后立即生效，无需重启面板
-                      </p>
+                  <el-alert
+                    v-if="tunnelProbeResult"
+                    :type="
+                      tunnelProbeResult.reachable && tunnelProbeResult.via_cloudflare
+                        ? 'success'
+                        : tunnelProbeResult.reachable
+                          ? 'warning'
+                          : 'error'
+                    "
+                    :closable="false"
+                    show-icon
+                    style="margin-bottom: 16px"
+                  >
+                    <template #title>
+                      {{ tunnelProbeResult.message }}
+                    </template>
+                    <div style="font-size: 13px; line-height: 1.7">
+                      <div>
+                        检测地址：<code>{{ tunnelProbeResult.checked_url }}</code>
+                      </div>
+                      <div>
+                        HTTP 状态码：<strong>{{ tunnelProbeResult.status_code || '-' }}</strong> · 延迟：<strong>{{ tunnelProbeResult.latency_ms }} ms</strong>
+                      </div>
+                      <div v-if="tunnelProbeResult.cf_ray">
+                        CF-Ray：<code>{{ tunnelProbeResult.cf_ray }}</code>
+                      </div>
                     </div>
-                  </div>
+                  </el-alert>
 
+                  <section class="settings-section">
+                    <div class="settings-section__header">
+                      <div>
+                        <h3 class="settings-section__title">
+                          部署参考命令
+                        </h3>
+                        <p class="settings-section__description">
+                          以下模板仅使用占位符，不包含明文 Token；复制后替换为你的 Tunnel Token 即可
+                        </p>
+                      </div>
+                      <el-button
+                        size="small"
+                        @click="copyTunnelCommand"
+                      >
+                        复制命令
+                      </el-button>
+                    </div>
+                    <pre class="tunnel-command-preview">{{ tunnelDeploySnippet }}</pre>
+                  </section>
+                </div>
+                <section
+                  v-show="cloudTab === 'dns'"
+                  class="settings-section"
+                >
+                  <p class="connection-description">
+                    为节点同步 A 和 AAAA 记录，也供证书申请使用。保存后立即生效。
+                  </p>
                   <div
                     class="runtime-summary-grid"
                     style="margin-bottom: 18px"
@@ -653,9 +588,7 @@
                     </div>
                     <div class="runtime-summary-item">
                       <span class="runtime-summary-label">当前生效 Zone ID</span>
-                      <strong class="runtime-summary-value">{{
-                        runtimeCloudflareDNS.zoneId || '未配置'
-                      }}</strong>
+                      <strong class="runtime-summary-value">{{ runtimeCloudflareDNS.zoneId || '未配置' }}</strong>
                     </div>
                     <div class="runtime-summary-item">
                       <span class="runtime-summary-label">Account ID</span>
@@ -668,6 +601,7 @@
                   <el-form-item label="Cloudflare API Token">
                     <el-input
                       v-model="cloudflareDnsForm.apiToken"
+                      autocomplete="new-password"
                       type="password"
                       show-password
                       :placeholder="
@@ -695,8 +629,7 @@
                       clearable
                     />
                     <div class="form-tips">
-                      更换主域名时只需修改此处 Zone ID（并确保 Token 对新域名有 DNS:Edit
-                      权限），保存后立即生效
+                      更换主域名时只需修改此处 Zone ID（并确保 Token 对新域名有 DNS:Edit 权限），保存后立即生效
                     </div>
                   </el-form-item>
 
@@ -824,22 +757,13 @@
                     记录所有用户操作日志
                   </div>
                 </el-form-item>
-                <el-divider />
-                <el-form-item class="form-actions-row">
-                  <el-button
-                    type="primary"
-                    :disabled="!changed('log')"
-                    @click="saveLogSettings"
-                  >
-                    保存日志配置
-                  </el-button>
-                  <el-button
-                    type="danger"
-                    @click="clearLogs"
-                  >
-                    清理日志
-                  </el-button>
-                </el-form-item>
+                <el-button
+                  plain
+                  type="danger"
+                  @click="clearLogs"
+                >
+                  清理日志
+                </el-button>
               </el-form>
             </div>
 
@@ -847,175 +771,174 @@
               <el-form
                 :model="emailForm"
                 :disabled="!canWrite"
-                :label-position="settingsLabelPosition"
-                :label-width="settingsLabelWidth"
-                class="settings-form"
+                label-position="top"
+                class="settings-form mail-columns"
+                @submit.prevent
               >
-                <el-alert
-                  title="邮箱用于注册验证、密码重置与邮件告警；Telegram 用于节点状态、流量、证书与异常 IP 实时告警"
-                  type="info"
-                  :closable="false"
-                  show-icon
-                  style="margin-bottom: 20px"
-                />
-
-                <el-form-item label="SMTP 服务器">
-                  <el-input
-                    v-model="emailForm.host"
-                    placeholder="例如：smtp.qq.com"
-                  />
-                </el-form-item>
-                <el-form-item label="SMTP 端口">
-                  <el-input-number
-                    v-model="emailForm.port"
-                    :min="1"
-                    :max="65535"
-                  />
-                  <div class="form-tips">
+                <section>
+                  <h2>
+                    邮件服务器
+                    <span class="plain-note">{{ smtpConfigured ? '已保存 SMTP 配置' : '尚未配置' }}</span>
+                  </h2>
+                  <div class="field-pair wide-first">
+                    <el-form-item label="SMTP 服务器">
+                      <el-input
+                        v-model="emailForm.host"
+                        placeholder="例如：smtp.qq.com"
+                      />
+                    </el-form-item>
+                    <el-form-item label="SMTP 端口">
+                      <el-input-number
+                        v-model="emailForm.port"
+                        :min="1"
+                        :max="65535"
+                      />
+                    </el-form-item>
+                  </div>
+                  <p class="field-caption">
                     {{
-                      emailForm.port === 465
-                        ? '465 端口使用 TLS 加密连接'
-                        : '服务器支持时使用 STARTTLS，常用端口为 587'
+                      emailForm.port === 465 ? '端口 465 使用 TLS 加密。' : '支持时使用 STARTTLS，常用端口为 587。'
                     }}
+                  </p>
+                  <div class="field-pair">
+                    <el-form-item label="SMTP 用户名">
+                      <el-input
+                        v-model="emailForm.user"
+                        autocomplete="off"
+                        placeholder="通常为邮箱地址"
+                      />
+                    </el-form-item>
+                    <el-form-item label="密码或授权码">
+                      <el-input
+                        v-model="emailForm.password"
+                        autocomplete="new-password"
+                        type="password"
+                        show-password
+                        :placeholder="
+                          emailForm.passwordConfigured ? '已配置，留空则保持不变' : '请输入 SMTP 密码或授权码'
+                        "
+                      />
+                    </el-form-item>
                   </div>
-                </el-form-item>
-                <el-form-item label="SMTP 用户名">
-                  <el-input
-                    v-model="emailForm.user"
-                    placeholder="通常为邮箱地址"
+                  <el-alert
+                    v-if="smtpChanged && !emailForm.password"
+                    title="SMTP 主机、端口或账号已变更，请重新输入授权码。"
+                    type="warning"
+                    :closable="false"
                   />
-                </el-form-item>
-                <el-form-item label="发件邮箱">
-                  <el-input
-                    v-model="emailForm.from"
-                    placeholder="留空则默认使用 SMTP 用户名"
-                  />
-                  <div class="form-tips">
-                    用于注册验证、重置密码等系统邮件的发件人地址
-                  </div>
-                </el-form-item>
-                <el-form-item label="告警收件邮箱">
-                  <el-input
-                    v-model="emailForm.alertEmail"
-                    placeholder="留空则默认发到 SMTP 用户名"
-                  />
-                  <div class="form-tips">
-                    用于节点异常、系统提醒等后台告警邮件
-                  </div>
-                </el-form-item>
-                <el-form-item label="密码或授权码">
-                  <el-input
-                    v-model="emailForm.password"
-                    autocomplete="new-password"
-                    type="password"
-                    show-password
-                    :placeholder="
-                      emailForm.passwordConfigured ? '已配置，留空则保持不变' : '请输入 SMTP 密码或授权码'
-                    "
-                  />
-                </el-form-item>
-                <el-alert
-                  v-if="smtpChanged && !emailForm.password"
-                  title="SMTP 主机、端口或账号已变更，请重新输入授权码。"
-                  type="warning"
-                  :closable="false"
-                />
-                <el-form-item label="测试收件邮箱">
-                  <el-input
-                    v-model="emailForm.testTo"
-                    placeholder="留空则发送到告警收件邮箱或 SMTP 用户名"
-                  />
-                  <div class="form-tips">
-                    使用当前表单单独投递，测试不会保存设置或切换正式告警通道。
-                  </div>
-                </el-form-item>
 
-                <el-form-item>
+                  <h3 class="subhead">
+                    发件与告警
+                  </h3>
+                  <div class="field-pair">
+                    <el-form-item label="发件邮箱">
+                      <el-input
+                        v-model="emailForm.from"
+                        placeholder="留空则默认使用 SMTP 用户名"
+                      />
+                    </el-form-item>
+                    <el-form-item label="告警收件邮箱">
+                      <el-input
+                        v-model="emailForm.alertEmail"
+                        placeholder="留空则默认发到 SMTP 用户名"
+                      />
+                    </el-form-item>
+                  </div>
+                  <p class="field-caption">
+                    发件邮箱用于注册验证和密码重置。告警收件邮箱用于接收故障通知。
+                  </p>
+                  <details
+                    ref="telegramSection"
+                    class="optional-settings"
+                  >
+                    <summary>
+                      Telegram 运维告警
+                      <span>{{ emailForm.telegramBotTokenConfigured ? '已保存令牌' : '可选' }}</span>
+                    </summary>
+                    <el-form-item label="机器人用户名">
+                      <el-input
+                        v-model="emailForm.telegramBotUsername"
+                        placeholder="@example_bot"
+                      />
+                      <div class="form-tips">
+                        在
+                        <a
+                          href="https://t.me/BotFather"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >@BotFather</a>
+                        用 /newbot 创建机器人。填写用户名后，用户可从通知设置打开机器人并发送 /start。
+                        <a
+                          v-if="/^@?[a-z0-9_]{2,29}bot$/i.test(emailForm.telegramBotUsername.trim())"
+                          :href="'https://t.me/' + emailForm.telegramBotUsername.trim().replace(/^@/, '')"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >检查机器人链接</a>
+                      </div>
+                    </el-form-item>
+                    <el-form-item label="Bot Token">
+                      <el-input
+                        v-model="emailForm.telegramBotToken"
+                        autocomplete="new-password"
+                        type="password"
+                        show-password
+                        :placeholder="
+                          emailForm.telegramBotTokenConfigured
+                            ? '已配置，留空保留原令牌'
+                            : '填写 @BotFather 提供的令牌'
+                        "
+                      />
+                    </el-form-item>
+                    <el-form-item label="Chat ID">
+                      <el-input
+                        v-model="emailForm.telegramChatId"
+                        placeholder="接收告警的个人或群组 Chat ID，例如 -1001234567890"
+                      />
+                      <div class="form-tips">
+                        运维告警专用，可留空。个人接收请先发送
+                        /start，群组接收请先邀请机器人并允许发言。清空此项停止运维推送，不影响个人绑定。
+                      </div>
+                    </el-form-item>
+                  </details>
+                </section>
+                <aside class="server-aside">
+                  <h2>
+                    <el-icon><Message /></el-icon>测试投递
+                  </h2>
+                  <p>用当前表单发送一封测试邮件。测试不会保存修改或切换正式告警通道。</p>
+                  <el-form-item label="测试收件邮箱">
+                    <el-input
+                      v-model="emailForm.testTo"
+                      placeholder="可留空，使用下方默认地址"
+                    />
+                  </el-form-item>
+                  <div class="recipient">
+                    实际收件人<strong>{{
+                      emailForm.testTo.trim() ||
+                        emailForm.alertEmail.trim() ||
+                        emailForm.user.trim() ||
+                        '请填写邮箱'
+                    }}</strong>
+                  </div>
                   <el-button
+                    type="primary"
+                    plain
                     :loading="emailForm.testing"
                     @click="testEmailSettings"
                   >
                     发送测试邮件
                   </el-button>
-                  <div class="form-tips">
-                    收件人
-                    {{
-                      emailForm.testTo.trim() ||
-                        emailForm.alertEmail.trim() ||
-                        emailForm.user.trim() ||
-                        '请填写邮箱'
-                    }}
-                  </div>
-                </el-form-item>
-                <el-alert
-                  v-if="mailResult"
-                  :title="mailResult.text"
-                  :type="mailResult.type"
-                  :closable="false"
-                  show-icon
-                />
-                <h3 class="subhead">
-                  Telegram 运维告警（可选）
-                </h3>
-                <el-form-item label="机器人用户名">
-                  <el-input
-                    v-model="emailForm.telegramBotUsername"
-                    placeholder="@example_bot"
+                  <el-alert
+                    v-if="mailResult"
+                    :title="mailResult.text"
+                    :type="mailResult.type"
+                    :closable="false"
+                    show-icon
                   />
-                  <div class="form-tips">
-                    在
-                    <a
-                      href="https://t.me/BotFather"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >@BotFather</a>
-                    用 /newbot 创建机器人。填写用户名后，用户可从通知设置打开机器人并发送 /start。
-                    <a
-                      v-if="/^@?[a-z0-9_]{2,29}bot$/i.test(emailForm.telegramBotUsername.trim())"
-                      :href="'https://t.me/' + emailForm.telegramBotUsername.trim().replace(/^@/, '')"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >检查机器人链接</a>
-                  </div>
-                </el-form-item>
-                <el-form-item label="Bot Token">
-                  <el-input
-                    v-model="emailForm.telegramBotToken"
-                    type="password"
-                    show-password
-                    :placeholder="
-                      emailForm.telegramBotTokenConfigured
-                        ? '已配置，留空保留原令牌'
-                        : '填写 @BotFather 提供的令牌'
-                    "
-                  />
-                </el-form-item>
-                <el-form-item label="Chat ID">
-                  <el-input
-                    v-model="emailForm.telegramChatId"
-                    placeholder="接收告警的个人或群组 Chat ID，例如 -1001234567890"
-                  />
-                  <div class="form-tips">
-                    运维告警专用，可留空。个人接收请先发送
-                    /start，群组接收请先邀请机器人并允许发言。清空此项停止运维推送，不影响个人绑定。
-                  </div>
-                </el-form-item>
-
-                <el-divider />
-                <el-form-item class="form-actions-row">
-                  <el-button
-                    type="primary"
-                    :loading="emailForm.saving"
-                    :disabled="!changed('email')"
-                    @click="saveEmailSettings"
-                  >
-                    保存通知配置
-                  </el-button>
-                </el-form-item>
+                </aside>
               </el-form>
             </div>
-
-            <div v-show="activeName === 'admin'">
+            <div v-if="activeName === 'admin'">
               <el-form
                 :model="adminForm"
                 :label-position="settingsLabelPosition"
@@ -1034,6 +957,7 @@
                 <el-form-item label="管理员用户名">
                   <el-input
                     v-model="adminForm.username"
+                    autocomplete="username"
                     placeholder="当前管理员"
                     :disabled="true"
                   />
@@ -1044,6 +968,7 @@
                 <el-form-item label="当前密码">
                   <el-input
                     v-model="adminForm.currentPassword"
+                    autocomplete="current-password"
                     type="password"
                     placeholder="当前密码"
                     show-password
@@ -1052,6 +977,7 @@
                 <el-form-item label="新密码">
                   <el-input
                     v-model="adminForm.newPassword"
+                    autocomplete="new-password"
                     type="password"
                     placeholder="新密码"
                     show-password
@@ -1060,6 +986,7 @@
                 <el-form-item label="确认新密码">
                   <el-input
                     v-model="adminForm.confirmPassword"
+                    autocomplete="new-password"
                     type="password"
                     placeholder="确认新密码"
                     show-password
@@ -1104,7 +1031,7 @@
                     />
                   </div>
                   <div class="form-tips">
-                    单位：分钟，登录令牌在签发后到达该时长将过期失效（对新登录立即生效）
+                    单位为分钟，下次登录时使用新的有效期。
                   </div>
                 </el-form-item>
                 <el-form-item label="启用 IP 白名单">
@@ -1165,18 +1092,6 @@
                     :min="5"
                     :max="60"
                   />
-                </el-form-item>
-
-                <el-divider />
-                <el-form-item class="form-actions-row">
-                  <el-button
-                    type="primary"
-                    :loading="securityState.saving"
-                    :disabled="!changed('security')"
-                    @click="saveSecuritySettings"
-                  >
-                    保存安全设置
-                  </el-button>
                 </el-form-item>
               </el-form>
             </div>
@@ -1248,17 +1163,40 @@
                     <strong>{{ enabledPriority.join(' → ') || '没有可分配协议' }}</strong>
                   </p>
                 </section>
-                <el-button
-                  type="primary"
-                  :disabled="!canWrite || !dirty('protocol')"
-                  :loading="protocolsLoading"
-                  @click="saveProtocolSettings"
-                >
-                  保存协议配置
-                </el-button>
               </template>
             </div>
           </div>
+          <footer
+            v-if="(activeSave && canWrite) || dirty(activeName)"
+            class="save-strip"
+            :class="{ edited: dirty(activeName) }"
+          >
+            <span
+              v-if="dirty(activeName)"
+              role="status"
+              class="draft-mark"
+            >{{ editSummary }}</span>
+            <span
+              v-else
+              class="save-note"
+            >当前分区没有修改</span>
+            <el-button
+              v-if="dirty(activeName)"
+              :disabled="busy"
+              @click="discardSection"
+            >
+              撤销修改
+            </el-button>
+            <el-button
+              v-if="activeSave && canWrite"
+              type="primary"
+              :loading="saving || protocolsLoading"
+              :disabled="busy || !dirty(activeName)"
+              @click="activeSave.run()"
+            >
+              {{ activeSave.title }}
+            </el-button>
+          </footer>
         </article>
       </div>
     </template>
@@ -1266,10 +1204,10 @@
 </template>
 
 <script setup>
-import AdminStickyChrome from '@/components/AdminStickyChrome.vue'
 import DatabaseMaintenance from './DatabaseMaintenance.vue'
 import {
   ArrowDown,
+  ArrowRight,
   Monitor,
   Connection,
   Coin,
@@ -1297,14 +1235,21 @@ const { isMobile } = useViewport()
 
 // 当前活动标签页
 const activeName = ref('server')
+const cloudTab = ref('dns')
 const showSummary = ref(false)
 const sheet = ref(null)
 function selectSection(key) {
+  if (activeName.value === 'admin' && key !== 'admin' && !dirty('admin')) adminForm.currentPassword = ''
   activeName.value = key
-  if (sheet.value?.getBoundingClientRect().top < 0) sheet.value.scrollIntoView({ block: 'start' })
+  showSummary.value = false
+  nextTick(() => {
+    const content = sheet.value?.closest('.content')
+    if (content) content.scrollTop = 0
+    if (sheet.value?.getBoundingClientRect().top < 0) sheet.value.scrollIntoView({ block: 'start' })
+  })
 }
 const settingsLabelPosition = computed(() => (isMobile.value ? 'top' : 'right'))
-const settingsLabelWidth = computed(() => (isMobile.value ? 'auto' : '150px'))
+const settingsLabelWidth = computed(() => (isMobile.value ? 'auto' : '168px'))
 
 // 表单数据
 const serverForm = reactive({
@@ -1527,9 +1472,7 @@ const applyServerSettings = (settings) => {
 const applyRuntime = (settings) => {
   clientIP.value = settings.client_ip || ''
   revision.value = settings.revision || ''
-  smtpConfigured.value = Boolean(
-    settings.smtp_host && settings.smtp_user && settings.smtp_password_configured,
-  )
+  smtpConfigured.value = Boolean(settings.smtp_host && settings.smtp_user && settings.smtp_password_configured)
   const runtime = settings?.runtime_panel || {}
   runtimePanel.basePath = runtime.base_path || settings.panel_base_path || '/'
   runtimePanel.tls = runtime.tls_enabled
@@ -1569,8 +1512,7 @@ const applyTunnelSettings = (settings) => {
   runtimeTunnel.tokenSource = runtime.token_source || (runtimeTunnel.tokenConfigured ? 'settings' : 'none')
   runtimeTunnel.tokenMasked = runtime.token_masked || ''
   runtimeTunnel.effectivePublicUrl = runtime.effective_public_url || settings?.tunnel_public_url || ''
-  runtimeTunnel.publicUrlSource =
-    runtime.public_url_source || (settings?.tunnel_public_url ? 'tunnel' : 'none')
+  runtimeTunnel.publicUrlSource = runtime.public_url_source || (settings?.tunnel_public_url ? 'tunnel' : 'none')
   runtimeTunnel.originTarget = runtime.origin_target || ''
 
   tunnelForm.enabled = settings?.tunnel_enabled ?? false
@@ -1651,6 +1593,7 @@ const protocolsLoading = ref(false)
 const sections = [
   {
     key: 'server',
+    label: '面板配置',
     title: '面板',
     heading: '面板与访问',
     note: '查看运行值，管理站点、访问地址和 HTTPS。',
@@ -1658,6 +1601,7 @@ const sections = [
   },
   {
     key: 'db',
+    label: '数据库',
     title: '数据库',
     heading: '数据库维护',
     note: '备份当前数据库，检查新库并迁移数据。',
@@ -1665,6 +1609,7 @@ const sections = [
   },
   {
     key: 'email',
+    label: '邮件通知',
     title: '通知',
     heading: '邮件与通知',
     note: '配置 SMTP 和 Telegram，单独测试邮件投递。',
@@ -1672,6 +1617,7 @@ const sections = [
   },
   {
     key: 'protocol',
+    label: '协议管理',
     title: '协议',
     heading: '协议与传输',
     note: '管理新建代理和自动分配策略。不会改写已部署的 TUIC、Hysteria2 和 VLESS 或订阅地址。',
@@ -1679,6 +1625,7 @@ const sections = [
   },
   {
     key: 'log',
+    label: '运行日志',
     title: '日志',
     heading: '运行日志',
     note: '日志级别、记录开关和保留时间保存后生效。',
@@ -1686,13 +1633,15 @@ const sections = [
   },
   {
     key: 'tunnel',
+    label: '接入配置',
     title: '接入',
     heading: 'Cloudflare 接入',
-    note: '分别管理 Tunnel 和 DNS 凭据。',
+    note: '域名解析和隧道使用独立凭据，请分别保存。',
     icon: Connection,
   },
   {
     key: 'security',
+    label: '安全设置',
     title: '安全',
     heading: '访问安全',
     note: '管理会话时限、登录锁定和 IP 白名单。',
@@ -1700,6 +1649,7 @@ const sections = [
   },
   {
     key: 'admin',
+    label: '管理员账号',
     title: '账号',
     heading: '管理员账号',
     note: '修改当前管理员的登录密码。',
@@ -1733,6 +1683,14 @@ function showSaveError(error, fallback) {
   ElMessage.error(extractErrorMessage(error) || fallback)
 }
 const smtpConfigured = ref(false)
+const telegramSection = ref(null)
+function telegramWarning(message) {
+  if (telegramSection.value) {
+    telegramSection.value.open = true
+    telegramSection.value.scrollIntoView?.({ block: 'center' })
+  }
+  ElMessage.warning(message)
+}
 const mailResult = ref(null)
 const dbActivity = ref('')
 const saving = ref(false)
@@ -1826,14 +1784,42 @@ const forms = {
 }
 const baseline = reactive({})
 const ignored = new Set(['loading', 'saving', 'testing', 'testTo', 'selectedCertId'])
-const snapshot = (key) =>
-  JSON.stringify(forms[key], (field, value) => (ignored.has(field) ? undefined : value))
+const snapshot = (key) => JSON.stringify(forms[key], (field, value) => (ignored.has(field) ? undefined : value))
 const remember = (key) => {
   baseline[key] = snapshot(key)
 }
 const changed = (key) => Boolean(baseline[key] && baseline[key] !== snapshot(key))
 const groupKeys = (key) => (key === 'tunnel' ? ['tunnelOnly', 'dns'] : [key])
-const dirty = (key) => groupKeys(key).some(changed)
+// A password manager can prefill the current password without an intended edit.
+const dirty = (key) =>
+  key === 'admin' ? Boolean(adminForm.newPassword || adminForm.confirmPassword) : groupKeys(key).some(changed)
+const editSummary = computed(() => {
+  if (activeName.value !== 'server' || !baseline.server) return '有未保存的修改'
+  const [saved] = JSON.parse(baseline.server)
+  const fields = {
+    panelListenIP: '监听地址',
+    panelPort: '端口',
+    panelBasePath: '基础路径',
+    timezone: '时区',
+    corsOrigins: '跨域来源',
+    panelCertPath: '证书',
+    panelKeyPath: '私钥',
+  }
+  const names = Object.keys(fields)
+    .filter((key) => saved[key] !== serverForm[key])
+    .map((key) => fields[key])
+  return names.length ? names.join('、') + '需重启后生效' : '有未保存的修改'
+})
+const activeSave = computed(
+  () =>
+    ({
+      server: { title: '保存服务器配置', run: saveServerSettings },
+      email: { title: '保存通知配置', run: saveEmailSettings },
+      security: { title: '保存安全设置', run: saveSecuritySettings },
+      log: { title: '保存日志配置', run: saveLogSettings },
+      protocol: protocolState.value === 'ready' ? { title: '保存协议配置', run: saveProtocolSettings } : null,
+    })[activeName.value],
+)
 const dirtyLabels = computed(() => sections.filter((s) => dirty(s.key)).map((s) => s.title))
 const smtpChanged = computed(() => {
   if (!emailForm.passwordConfigured || !baseline.email) return false
@@ -1956,9 +1942,7 @@ const loadProtocolSettings = async () => {
   try {
     const response = await api.get('/settings/protocols', { silent: true })
     if (!response?.protocols || !response?.transports) throw new Error('协议设置缺失')
-    const auto = response.protocol_priority
-      ? response
-      : await api.get('/settings/auto-proxy', { silent: true })
+    const auto = response.protocol_priority ? response : await api.get('/settings/auto-proxy', { silent: true })
     if (!Array.isArray(auto.protocol_priority)) throw new Error('协议优先级缺失')
     applyProtocolSettings(response)
     applyAutoProxySettings(auto)
@@ -2068,9 +2052,7 @@ const applyCertificate = async () => {
     runtimePanel.tlsWarning = data.runtime_panel?.tls_warning || ''
     runtimePanel.pending = data.runtime_panel?.restart_required || ['tls']
     remember('server')
-    ElMessage.success(
-      runtimePanel.pending.includes('tls') ? '证书已保存，重启面板后生效' : '当前服务已使用该证书',
-    )
+    ElMessage.success(runtimePanel.pending.includes('tls') ? '证书已保存，重启面板后生效' : '当前服务已使用该证书')
   } catch (error) {
     showSaveError(error, '应用证书失败')
   } finally {
@@ -2157,6 +2139,7 @@ const buildServerSettingsPayload = () => {
   }
   const panelPort = Number(serverForm.panelPort)
   if (!Number.isInteger(panelPort) || panelPort < 1 || panelPort > 65535) {
+    serverAdvancedSections.value = ['listen']
     ElMessage.warning('容器内监听端口必须在 1-65535 之间')
     return null
   }
@@ -2186,8 +2169,12 @@ const buildServerSettingsPayload = () => {
     return null
   }
 
+  if (!serverForm.siteName.trim()) {
+    ElMessage.warning('请填写站点名称')
+    return null
+  }
   return {
-    site_name: serverForm.siteName.trim() || 'V Panel',
+    site_name: serverForm.siteName.trim(),
     site_description: serverForm.siteDescription.trim(),
     panel_access_ip: serverForm.panelListenIP.trim(),
     panel_port: panelPort,
@@ -2429,13 +2416,13 @@ const saveEmailSettings = async () => {
   const username = emailForm.telegramBotUsername.trim().replace(/^@/, '')
   const chat = emailForm.telegramChatId.trim()
   if (username && !/^[a-z0-9_]{2,29}bot$/i.test(username)) {
-    return ElMessage.warning('机器人用户名应为 5 至 32 位字母、数字或下划线，以 bot 结尾')
+    return telegramWarning('机器人用户名应为 5 至 32 位字母、数字或下划线，以 bot 结尾')
   }
   if (chat && !/^-?[0-9]+$/.test(chat)) {
-    return ElMessage.warning('请填写数字 Chat ID，群组 ID 可带负号')
+    return telegramWarning('请填写数字 Chat ID，群组 ID 可带负号')
   }
   if ((username || chat) && !hasTgToken && !emailForm.telegramBotTokenConfigured) {
-    return ElMessage.warning('请先填写 Bot Token')
+    return telegramWarning('请先填写 Bot Token')
   }
   emailForm.saving = true
   try {
@@ -2526,6 +2513,7 @@ const testEmailSettings = async () => {
 }
 
 const clearLogs = () => {
+  if (busy.value || !canWrite.value) return
   if (changed('log')) return ElMessage.warning('请先保存日志策略，再清理历史日志')
   const days = Number(logForm.logRetentionDays) || 30
   ElMessageBox.confirm(`确定要清理超过 ${days} 天的历史日志吗？此操作不可恢复。`, '警告', {
@@ -2535,15 +2523,23 @@ const clearLogs = () => {
   })
     .then(async () => {
       try {
-        const res = await api.post('/logs/cleanup', {
-          retention_days: days,
-        })
+        if (busy.value) return
+        saving.value = true
+        const res = await api.post(
+          '/logs/cleanup',
+          {
+            retention_days: days,
+          },
+          { silent: true },
+        )
         const deleted = res?.deleted_count ?? res?.deleted ?? res?.data?.deleted_count
         ElMessage.success(
           typeof deleted === 'number' ? `历史日志清理完成，共删除 ${deleted} 条记录` : '历史日志清理成功',
         )
       } catch (error) {
         ElMessage.error('清理失败：' + (extractErrorMessage(error) || '未知错误'))
+      } finally {
+        saving.value = false
       }
     })
     .catch(() => {
@@ -2552,8 +2548,10 @@ const clearLogs = () => {
 }
 
 const changeAdminPassword = async () => {
-  if (sections.some((s) => s.key !== 'admin' && dirty(s.key)))
-    return ElMessage.warning('修改密码会退出登录，请先处理其他分区的未保存修改')
+  if (busy.value) return
+  if (sections.some((section) => section.key !== 'admin' && dirty(section.key))) {
+    return ElMessage.warning('修改密码会退出登录，请先保存或撤销其他分区的修改')
+  }
   // 表单验证
   if (!adminForm.currentPassword) {
     return ElMessage.warning('请输入当前密码')
@@ -2579,10 +2577,16 @@ const changeAdminPassword = async () => {
   })
     .then(async () => {
       try {
-        await api.put('/auth/password', {
-          old_password: adminForm.currentPassword,
-          new_password: adminForm.newPassword,
-        })
+        if (busy.value) return
+        saving.value = true
+        await api.put(
+          '/auth/password',
+          {
+            old_password: adminForm.currentPassword,
+            new_password: adminForm.newPassword,
+          },
+          { silent: true },
+        )
         ElMessage.success('密码修改成功，请重新登录')
 
         // 清空表单
@@ -2592,10 +2596,12 @@ const changeAdminPassword = async () => {
 
         // 注销当前会话
         setTimeout(async () => {
+          saving.value = false
           await userStore.logout()
           router.push('/user/login')
         }, 1500)
       } catch (error) {
+        saving.value = false
         ElMessage.error('修改失败：' + (extractErrorMessage(error) || '未知错误'))
       }
     })
@@ -2605,15 +2611,11 @@ const changeAdminPassword = async () => {
 }
 
 const resetAdminPassword = () => {
-  ElMessageBox.confirm(
-    '系统密码重置请在 用户管理 中找到管理员账户并执行重置。是否跳转到用户管理页？',
-    '提示',
-    {
-      confirmButtonText: '跳转',
-      cancelButtonText: '取消',
-      type: 'info',
-    },
-  )
+  ElMessageBox.confirm('系统密码重置请在 用户管理 中找到管理员账户并执行重置。是否跳转到用户管理页？', '提示', {
+    confirmButtonText: '跳转',
+    cancelButtonText: '取消',
+    type: 'info',
+  })
     .then(() => {
       router.push('/admin/users?role=admin')
     })
@@ -2732,75 +2734,331 @@ const saveProtocolSettings = async () => {
   min-width: 0;
   color: var(--el-text-color-primary);
 }
+
+.settings-heading,
 .refresh-row,
 .restart-note,
 .retry-row,
-.sheet-header {
+.sheet-header,
+.save-strip,
+.jump-link,
+.server-aside h2 {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
+}
+.settings-heading {
+  justify-content: space-between;
+  margin: 2px 0 16px;
+}
+.settings-heading h1 {
+  font-size: 25px;
+  line-height: 38px;
+  margin: 0;
+  color: var(--admin-title);
 }
 .refresh-row {
-  font-size: 13px;
   color: var(--subtle);
+  font-size: 13px;
+  margin-left: auto;
 }
-.runtime-strip,
-.settings-sheet,
-.settings-nav {
-  background: var(--surface);
+.refresh-row :deep(.el-button) {
+  height: 36px;
+}
+.settings-container {
+  --accent: var(--el-color-primary);
+  --pad: clamp(18px, 2vw, 32px);
+  container-type: inline-size;
+}
+.settings-container :deep(.el-button) {
+  margin-left: 0;
+}
+.settings-container > :deep(.el-alert) {
+  margin-bottom: 12px;
+}
+.settings-layout {
   border: 1px solid var(--line);
-  border-radius: 16px;
+  background: var(--surface);
+  border-radius: 14px;
   min-width: 0;
 }
-.runtime-strip {
-  display: grid;
-  grid-template-columns: 1.3fr 1fr 1fr 1fr;
-  margin: 0 0 18px;
-  padding: 18px 6px;
+.settings-nav {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  background: var(--surface);
+  border-radius: 14px 14px 0 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0 12px;
 }
-.runtime-strip > div {
+.settings-nav button,
+.jump-link,
+.summary-toggle,
+.connection-toggle button {
+  background: none;
+  border: 0;
+  color: var(--el-text-color-regular);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.settings-nav button {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 15px;
+  min-height: 55px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.settings-nav .el-icon {
+  font-size: 18px;
+}
+.settings-nav i:not(.el-icon) {
+  width: 6px;
+  height: 6px;
+  position: absolute;
+  right: 5px;
+  top: 10px;
+  border-radius: 50%;
+  background: var(--el-color-warning);
+}
+.settings-nav button:hover,
+.jump-link:hover {
+  color: var(--accent);
+}
+.settings-nav button[aria-current] {
+  color: var(--accent);
+  font-weight: 650;
+}
+.settings-nav button[aria-current]::after {
+  content: '';
+  height: 3px;
+  background: currentColor;
+  position: absolute;
+  inset: auto 10px -1px;
+  border-radius: 3px 3px 0 0;
+}
+.settings-sheet {
+  padding: 24px var(--pad);
   min-width: 0;
-  padding: 0 20px;
-  border-left: 1px solid var(--line);
-}
-.runtime-strip > div:first-child {
-  border-left: none;
-}
-.runtime-strip .el-icon {
-  font-size: 20px;
-  color: var(--el-color-primary);
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--el-color-primary-light-9);
-  box-sizing: content-box;
-  flex: none;
-}
-.runtime-strip span,
-.runtime-strip strong {
-  display: block;
   overflow-wrap: anywhere;
 }
-.runtime-strip span,
-.panel-runtime dt {
+.sheet-header {
+  justify-content: space-between;
+  margin-bottom: 22px;
+}
+.settings-sheet h2,
+.settings-sheet h3 {
+  color: var(--admin-title);
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.55;
+}
+.sheet-header p,
+.server-aside p,
+.field-caption,
+.connection-description {
+  line-height: 1.6;
+  margin: 5px 0 0;
+  color: var(--subtle);
+  font-size: 13px;
+}
+.field-caption {
+  margin: -8px 0 16px;
+}
+.form-block + .form-block {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 18px;
+}
+.form-block h2,
+.mail-columns h2,
+.server-aside h2 {
+  margin: 0 0 16px;
+}
+.plain-note {
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--subtle);
+  display: inline-block;
+  margin-left: 10px;
+}
+.server-columns,
+.mail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(276px, 28%, 370px);
+  align-items: start;
+  gap: clamp(24px, 3.2vw, 56px);
+}
+.server-columns > *,
+.mail-columns > *,
+.field-pair > * {
+  min-width: 0;
+}
+.field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+}
+.wide-first {
+  grid-template-columns: minmax(0, 1fr) minmax(155px, 30%);
+}
+.server-aside {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 20px;
+  min-width: 0;
+  line-height: 1.55;
+}
+.server-aside h2 {
+  gap: 8px;
+  font-size: 16px;
+}
+.server-aside .el-icon {
+  color: var(--accent);
+  font-size: 18px;
+}
+.server-aside dl {
+  margin: 0 0 8px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.server-aside dl div {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  justify-content: space-between;
+  margin: 13px 0;
+}
+.server-aside dt {
+  flex: none;
+  color: var(--subtle);
+}
+.server-aside dd {
+  margin: 0;
+  text-align: right;
+  color: var(--admin-title);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.jump-link {
+  width: 100%;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0;
+  text-align: left;
+}
+.jump-link strong {
+  font-size: 13px;
+  margin-left: auto;
+  font-weight: 550;
+}
+.jump-link .el-icon:last-child {
   font-size: 13px;
   color: var(--subtle);
 }
-.runtime-strip strong {
-  font-size: 17px;
-  font-variant-numeric: tabular-nums;
-  margin-top: 4px;
+.server-aside p {
+  margin: 14px 0;
+}
+.server-aside :deep(.el-button) {
+  width: 100%;
+}
+.server-aside :deep(.el-alert) {
+  margin: 14px 0 0;
+}
+.recipient {
+  font-size: 13px;
+  color: var(--subtle);
+  margin: 0 0 18px;
+}
+.recipient strong,
+.mobile-runtime strong {
+  display: block;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  color: var(--admin-title);
+}
+.optional-settings {
+  border-top: 1px solid var(--line);
+  margin-top: 22px;
+}
+.optional-settings summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 16px 0;
+}
+.optional-settings summary span {
+  float: right;
+  color: var(--subtle);
+  font-size: 13px;
+  font-weight: 400;
+}
+.save-strip {
+  background: var(--el-bg-color);
+  background-image: linear-gradient(var(--surface), var(--surface));
+  border-top: 1px solid var(--line);
+  padding: 14px var(--pad);
+  margin: 22px calc(-1 * var(--pad)) -24px;
+  border-radius: 0 0 14px 14px;
+  font-size: 13px;
+  justify-content: flex-end;
+}
+.save-strip.edited {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  box-shadow: 0 -5px 20px rgba(0, 0, 0, 0.06);
+}
+.settings-sheet .save-strip :deep(.el-button.is-disabled) {
+  opacity: 0.55;
+  box-shadow: none !important;
+}
+.settings-container .settings-sheet .settings-form :deep(.el-textarea__inner) {
+  background: var(--admin-control-bg, var(--el-bg-color)) !important;
+  box-shadow: 0 0 0 1px var(--admin-control-border, var(--el-border-color)) inset !important;
+}
+.settings-container .settings-sheet .settings-form :deep(.el-textarea__inner:focus) {
+  box-shadow: 0 0 0 1px var(--accent) inset !important;
+}
+.settings-container .settings-sheet :deep(.el-select__selected-item:not(.is-transparent)) {
+  color: var(--el-text-color-primary) !important;
+}
+.save-strip span {
+  margin-right: auto;
+  color: var(--subtle);
+}
+.save-strip .draft-mark {
+  color: var(--el-color-warning);
+}
+.save-strip .draft-mark::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 8px;
+  background: currentColor;
+}
+.save-strip :deep(.el-button) {
+  min-width: 96px;
+}
+.save-strip :deep(.el-button--primary) {
+  min-width: 145px;
 }
 .restart-note {
-  padding: 12px 16px;
-  background: var(--el-color-warning-light-9);
-  border-radius: 12px;
-  margin-bottom: 16px;
-  line-height: 1.6;
   font-size: 14px;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-7);
+  margin-bottom: 12px;
+  border-radius: 10px;
+  padding: 8px 14px;
+  line-height: 1.5;
 }
 .restart-note .el-icon {
   color: var(--el-color-warning);
@@ -2809,88 +3067,116 @@ const saveProtocolSettings = async () => {
 .restart-note span {
   flex: 1;
 }
-.settings-layout {
-  display: grid;
-  grid-template-columns: 182px minmax(0, 1fr);
-  align-items: start;
-  gap: 20px;
+.restart-note strong {
+  margin-right: 10px;
 }
-.settings-nav {
-  padding: 10px;
-  display: grid;
-  gap: 4px;
-  position: sticky;
-  top: 12px;
-}
-.settings-nav button {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  padding: 0 16px;
+.connection-toggle {
+  display: inline-flex;
+  padding: 4px;
+  background: var(--soft);
   border-radius: 10px;
-  background: transparent;
-  font: inherit;
-  font-size: 15px;
-  color: var(--el-text-color-regular);
-  border: 0;
-  cursor: pointer;
-  min-height: 46px;
+  margin-bottom: 14px;
 }
-.settings-nav i:not(.el-icon) {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  margin-left: auto;
-  border-radius: 50%;
-  background: var(--el-color-warning);
+.connection-toggle button {
+  padding: 9px 16px;
+  border-radius: 7px;
 }
-.settings-nav .el-icon {
-  font-size: 19px;
-}
-.settings-nav button:hover {
-  background: var(--soft);
-}
-.settings-nav button[aria-current] {
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
-  font-weight: 650;
-}
-.settings-sheet {
-  padding: 24px 28px;
-  overflow-wrap: anywhere;
-}
-.sheet-header {
-  justify-content: space-between;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 20px;
-}
-.sheet-header h2 {
-  font-size: 20px;
-  margin: 0;
-  color: var(--admin-title);
-}
-.sheet-header p,
-.switch-section p {
-  margin: 6px 0 0;
-  color: var(--subtle);
-  line-height: 1.6;
-  font-size: 14px;
-}
-.panel-runtime {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px 22px;
-  background: var(--soft);
-  margin: 0 0 8px;
-  border-radius: 12px;
-  padding: 18px;
-}
-.panel-runtime dd {
-  font-size: 14px;
+.connection-toggle button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
   font-weight: 600;
-  margin: 6px 0 0;
+  box-shadow: 0 1px 5px #0001;
+}
+.connection-description {
+  margin: 0 0 12px;
+}
+.settings-sheet :deep(.el-form-item__content) {
+  min-width: 0;
+}
+.settings-sheet :deep(.el-form--label-top .el-form-item__label) {
+  display: block;
+  height: auto;
+  min-height: auto;
+  line-height: 1.45;
+  margin: 0 0 7px;
+  padding: 0;
+  text-align: left;
+  font-size: 14px;
+  color: var(--el-text-color-regular);
+}
+.settings-sheet :deep(.el-form--label-top .el-form-item) {
+  margin-bottom: 16px;
+}
+.settings-sheet :deep(.el-form-item) {
+  scroll-margin: 70px 0 90px;
+}
+.settings-sheet :deep(.el-form--label-top .el-input-number) {
+  width: 100%;
+}
+.settings-sheet :deep(.el-input__wrapper),
+.settings-sheet :deep(.el-select__wrapper),
+.settings-sheet :deep(.el-textarea__inner) {
+  border-radius: 8px;
+}
+.settings-form .advanced-collapse :deep(.el-collapse-item__header) {
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  font-size: 14px;
+  height: 36px;
+  line-height: 36px;
+}
+.settings-form .advanced-collapse :deep(.el-collapse-item__content) {
+  padding: 10px 0;
+}
+.settings-form .advanced-collapse :deep(.el-collapse-item__wrap) {
+  background: transparent;
+}
+.settings-sheet :deep(.subhead) {
+  margin: 6px 0 18px;
+}
+.section-admin .settings-form,
+.section-log .settings-form,
+.section-security .settings-form {
+  max-width: 880px;
+}
+.settings-sheet .switch-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.settings-sheet .priority-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.settings-sheet .switch-section h3 {
+  margin-bottom: 10px;
+}
+.settings-sheet .switch-section p {
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 6px 0;
+  color: var(--subtle);
+}
+.mobile-runtime {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  font-size: 13px;
+  color: var(--subtle);
+  gap: 12px;
+  padding: 16px;
+  background: var(--soft);
+}
+.mobile-runtime div {
+  min-width: 0;
+}
+.summary-toggle {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0;
+  color: var(--accent);
+  min-height: 42px;
+}
+.summary-toggle[aria-expanded='true'] .el-icon {
+  transform: rotate(180deg);
 }
 .settings-sheet :deep(.el-alert) {
   margin-bottom: 18px;
@@ -3182,195 +3468,192 @@ const saveProtocolSettings = async () => {
 .el-divider {
   margin: 20px 0;
 }
-
-@media (max-width: 1100px) {
-  .settings-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
-  }
-  .settings-nav {
-    position: static;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-    padding: 6px;
-  }
+@container (max-width:1050px) {
   .settings-nav button {
-    justify-content: center;
-    padding: 0;
+    flex: 1;
+    padding: 0 6px;
     gap: 5px;
-    font-size: 14px;
   }
-  .settings-nav i:not(.el-icon) {
-    position: absolute;
-    right: 4px;
-    top: 6px;
-  }
-  .runtime-strip > div {
-    padding: 0 12px;
-    gap: 8px;
-  }
-  .runtime-strip .el-icon {
+  .settings-nav .el-icon {
     display: none;
   }
 }
-@media (max-width: 900px) {
+@container (max-width:850px) {
+  .server-columns,
+  .mail-columns {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
   .settings-nav {
+    display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-@media (max-width: 768px) {
-  .settings-sheet {
-    padding: 16px;
-  }
-  .settings-sheet,
-  .settings-nav,
-  .runtime-strip {
-    border-radius: 12px;
-  }
-  .runtime-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px 0;
-    margin-bottom: 12px;
-    padding: 12px 2px;
-  }
-  .runtime-strip > div:nth-child(odd) {
-    border: 0;
-  }
-  .runtime-strip strong {
-    font-size: 15px;
+    padding: 6px;
+    gap: 3px;
   }
   .settings-nav button {
-    min-height: 50px;
-    gap: 4px;
-    font-size: 13px;
-    flex-direction: column;
-  }
-  .settings-nav .el-icon {
-    font-size: 17px;
-  }
-  .settings-nav i:not(.el-icon) {
-    right: 6px;
-  }
-  .panel-runtime,
-  .runtime-summary-grid,
-  .priority-grid {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 12px;
-    gap: 12px;
-  }
-  .priority-grid,
-  .runtime-summary-grid {
+    min-height: 44px;
     padding: 0;
+    font-size: 14px;
+    border-radius: 7px;
   }
-  .settings-form :deep(.el-form-item__label) {
-    width: 100% !important;
-    justify-content: flex-start;
-    min-height: auto;
-    margin: 0 0 8px;
-    padding: 0;
+  .settings-nav button[aria-current] {
+    background: var(--soft);
+  }
+  .settings-nav button[aria-current]::after {
+    inset: auto 24% 0;
+    height: 2px;
+  }
+  .server-aside dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 18px;
+  }
+  .server-aside dl div {
+    display: block;
+    margin: 4px 0;
+  }
+  .server-aside dd {
     text-align: left;
   }
-  .settings-form :deep(.el-form-item__content) {
-    margin-left: 0 !important;
-    width: 100%;
-    min-width: 0;
+  .settings-sheet .priority-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .settings-sheet :deep(.el-button) {
+}
+@container (max-width:610px) {
+  .field-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-sheet .switch-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .settings-sheet .switch-item {
+    font-size: 13px;
+    padding: 10px 8px;
+    gap: 4px;
+  }
+  .settings-heading {
+    margin: 0 0 8px;
+    gap: 6px;
+  }
+  .refresh-row {
+    gap: 6px;
+    font-size: 12px;
+  }
+  .refresh-row :deep(.el-button) {
+    height: 40px;
+    padding-inline: 9px;
+  }
+  .settings-sheet {
+    padding: 18px 14px;
+  }
+  .save-strip {
+    margin: 16px -14px -18px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+  .save-strip :deep(.el-button) {
+    min-width: 0;
+    padding-inline: 12px;
+  }
+  .save-strip :deep(.el-button--primary) {
+    min-width: 0;
+    flex: 1;
+  }
+  .save-strip .draft-mark,
+  .save-strip .save-note {
+    display: none;
+  }
+  .settings-sheet .save-strip.edited :deep(.el-button) {
     min-height: 44px;
-    max-width: 100%;
-    white-space: normal;
-    height: auto;
-    line-height: 1.5;
+  }
+  .section-server .save-strip.edited {
+    flex-wrap: wrap;
+  }
+  .section-server .save-strip.edited .draft-mark {
+    display: block;
+    width: 100%;
+    font-size: 12px;
+  }
+  .section-server .save-strip.edited :deep(.el-button) {
+    flex: 1;
+  }
+  .save-strip :deep(.el-button:first-of-type:not(:last-of-type)) {
+    flex: 1;
+  }
+  .restart-note {
+    padding: 6px 10px;
+    font-size: 13px;
+    gap: 6px;
+  }
+  .restart-note :deep(.el-button) {
+    min-height: 40px;
+  }
+  .restart-note .el-icon {
+    display: none;
+  }
+  .restart-note strong {
+    margin-right: 4px;
   }
   .settings-sheet :deep(.el-input__wrapper),
   .settings-sheet :deep(.el-select__wrapper) {
     min-height: 42px;
   }
-  .settings-sheet :deep(.el-input-number) {
-    line-height: 40px;
-    height: 42px;
+  .settings-sheet :deep(.el-button) {
+    min-height: 44px;
+    white-space: normal;
+    height: auto;
+    line-height: 1.4;
+    max-width: 100%;
   }
-  .cert-picker {
+  .settings-sheet :deep(.el-input-number) {
+    height: 42px;
+    line-height: 40px;
+  }
+  .settings-container .settings-sheet :deep(.el-form-item__label) {
+    width: 100% !important;
+    min-height: 0;
+    margin-bottom: 7px;
+    white-space: normal;
+    text-align: left;
+    justify-content: flex-start;
+  }
+  .settings-container .settings-sheet :deep(.el-form-item__content) {
+    margin-left: 0 !important;
+    width: 100%;
+  }
+  .settings-sheet :deep(.form-actions-row .el-button),
+  .settings-sheet :deep(.el-input-number) {
+    width: 100%;
+  }
+  .settings-sheet .cert-picker {
     flex-direction: column;
     align-items: stretch;
   }
-  .settings-form :deep(.form-actions-row .el-button),
-  .settings-form :deep(.el-input-number),
-  .switch-section + .el-button {
-    width: 100%;
-    margin-left: 0 !important;
+  .server-aside {
+    padding: 14px;
   }
-  .settings-section__header {
+  .settings-sheet .runtime-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .connection-toggle {
+    display: flex;
+  }
+  .connection-toggle button {
+    flex: 1;
+    font-size: 13px;
+    padding: 10px 6px;
+  }
+  .settings-sheet .settings-section__header {
     flex-direction: column;
     gap: 8px;
   }
-  .restart-note {
-    gap: 8px;
+  .sheet-header {
+    margin-bottom: 18px;
   }
-  .restart-note span {
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-  }
-  .sheet-header h2 {
-    font-size: 18px;
-  }
-  .refresh-row {
-    width: 100%;
-    justify-content: space-between;
-  }
-  .refresh-row :deep(.el-button) {
-    min-height: 40px;
-  }
-}
-.settings-mobile-header {
-  margin-bottom: 12px;
-}
-.summary-toggle {
-  cursor: pointer;
-  color: var(--el-color-primary);
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font: inherit;
-  font-weight: 600;
-  min-height: 42px;
-  border: none;
-  padding: 0;
-  background: transparent;
-}
-.summary-toggle[aria-expanded='true'] .el-icon {
-  transform: rotate(180deg);
-}
-.settings-sheet {
-  scroll-margin-top: 12px;
-}
-@media (max-width: 768px) {
-  .refresh-row {
-    gap: 6px;
-    flex-wrap: nowrap;
-    font-size: 12px;
-  }
-  .refresh-row :deep(.el-button) {
-    padding-inline: 10px;
-  }
-  .restart-note {
-    padding: 9px 12px;
-    margin-bottom: 12px;
-  }
-  .restart-note .el-icon {
-    display: none;
-  }
-  .restart-note :deep(.el-button) {
-    min-height: 40px;
-  }
-  .panel-runtime {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .panel-runtime > div:first-child {
-    grid-column: 1/-1;
-  }
-  .settings-nav {
-    padding: 5px;
+  .plain-note {
+    margin: 2px 0 0;
+    display: block;
   }
 }
 </style>

@@ -2,7 +2,7 @@
   <div class="database-maintenance">
     <section class="source">
       <div>
-        <span>当前连接</span>
+        <span>当前运行数据库</span>
         <h3>{{ label }}</h3>
         <code>{{ runtime.path || runtime.dsnMasked || '连接信息已隐藏' }}</code>
       </div>
@@ -26,7 +26,21 @@
       <code>{{ backup.backup_path }}</code>
     </p>
     <h3>迁移到新库</h3>
-    <p>请先备份并暂停业务写入。只复制业务表快照，不同步后续写入。切换后需重新登录。</p>
+    <ol
+      class="steps"
+      aria-label="迁移进度"
+    >
+      <li :class="{ done: checked || report }">
+        {{ checked || report ? '目标已检查' : '检查目标库' }}
+      </li>
+      <li :class="{ done: report, current: checked }">
+        {{ report ? '已复制并核对' : '复制并校验' }}
+      </li>
+      <li :class="{ current: report }">
+        手动切换
+      </li>
+    </ol>
+    <p>请先备份并暂停写入。复制完成后仍使用原库，后续写入不会同步。</p>
     <el-form
       :model="dbForm"
       label-position="top"
@@ -99,7 +113,7 @@
               placeholder="/app/data/v-next.db"
             />
             <div class="form-tips">
-              这是测试连接和迁移数据的目标文件路径，不是当前运行库路径
+              请指定新文件或空库，已有业务表的数据库无法作为目标。
             </div>
           </el-form-item>
         </template>
@@ -191,8 +205,7 @@ watch(
   () => dbForm.dbType,
   (type) => {
     dbForm.dbPort = type === 'postgres' ? 5432 : 3306
-    if (['root', 'postgres'].includes(dbForm.dbUser))
-      dbForm.dbUser = type === 'postgres' ? 'postgres' : 'root'
+    if (['root', 'postgres'].includes(dbForm.dbUser)) dbForm.dbUser = type === 'postgres' ? 'postgres' : 'root'
     dbForm.dbPassword = ''
   },
 )
@@ -254,11 +267,11 @@ async function migrateDb() {
   const target = payload.value
   const name = target.sqlite_path || target.db_host + ' · ' + target.db_port + ' / ' + target.db_name
   try {
-    await ElMessageBox.confirm(
-      '将快照复制到 ' + name + '。只允许空库，迁移后仍连接原库。',
-      '已备份并暂停写入？',
-      { type: 'warning', confirmButtonText: '确认迁移', cancelButtonText: '取消' },
-    )
+    await ElMessageBox.confirm('将快照复制到 ' + name + '。只允许空库，迁移后仍连接原库。', '已备份并暂停写入？', {
+      type: 'warning',
+      confirmButtonText: '确认迁移',
+      cancelButtonText: '取消',
+    })
   } catch {
     return
   }
@@ -299,10 +312,77 @@ async function migrateDb() {
   flex-wrap: wrap;
 }
 .source {
-  background: var(--el-fill-color-light);
+  background: var(--soft, var(--el-fill-color-light));
   padding: 18px;
   border-radius: 12px;
   margin-bottom: 24px;
+}
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+  max-width: 680px;
+  counter-reset: index;
+  line-height: 1.5;
+  margin: 18px 0;
+}
+.steps li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  counter-increment: index;
+  flex: 1;
+  white-space: nowrap;
+  color: var(--subtle);
+}
+.steps li:before {
+  content: counter(index);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.steps li:not(:last-child):after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.steps li:first-child,
+.steps li.current {
+  color: var(--el-color-primary);
+}
+.steps li:first-child:before,
+.steps li.current:before {
+  background: var(--el-color-primary);
+  color: white;
+  border-color: transparent;
+}
+.steps li.done {
+  color: var(--el-color-success);
+}
+.steps li.done:before {
+  content: '✓';
+  background: var(--el-color-success);
+  color: white;
+  border-color: transparent;
+}
+@media (max-width: 768px) {
+  .steps {
+    gap: 6px;
+    font-size: 12px;
+  }
+  .steps li {
+    flex-direction: column;
+    gap: 5px;
+  }
+  .steps li:after {
+    display: none;
+  }
 }
 h3 {
   margin: 0;
@@ -317,6 +397,7 @@ p {
   color: var(--admin-text-muted, var(--el-text-color-regular));
 }
 .inputs {
+  margin-top: 16px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 18px;
@@ -370,7 +451,7 @@ summary {
   }
   .el-button {
     width: 100%;
-    min-height: 44px;
+    min-height: 44px !important;
   }
 }
 </style>
