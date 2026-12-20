@@ -629,6 +629,7 @@ func (h *SubscriptionHandler) detectFormat(c *gin.Context) (subscription.ClientF
 // parseContentOptions parses content options from query parameters.
 func (h *SubscriptionHandler) parseContentOptions(c *gin.Context) *subscription.ContentOptions {
 	options := &subscription.ContentOptions{
+		DetectedClient:   subscription.DetectClientFormat(c.Request.UserAgent()),
 		SubscriptionName: subscriptionRequestHostname(c),
 	}
 

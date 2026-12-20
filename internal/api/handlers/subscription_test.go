@@ -17,6 +17,7 @@ import (
 	"github.com/leanovate/gopter"
 	"github.com/leanovate/gopter/gen"
 	"github.com/leanovate/gopter/prop"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 
 	"v/internal/database/repository"
@@ -1289,6 +1290,54 @@ func TestShadowrocketAccountDefaultsForLongAndShortLinks(t *testing.T) {
 		body, err := base64.StdEncoding.DecodeString(rec.Body.String())
 		if rec.Code != http.StatusOK || err != nil || !strings.HasPrefix(string(body), tc.scheme+"://") || strings.Contains(string(body), "\n") {
 			t.Errorf("%s: expected only %s, got status %d, decode error %v", tc.path, tc.scheme, rec.Code, err)
+		}
+	}
+}
+
+func TestShadowrocketUsingClashMetaLinks(t *testing.T) {
+	subs, users, proxies := newMockSubscriptionRepo(), newMockUserRepo(), newMockProxyRepo()
+	for _, id := range []int64{17, 18} {
+		users.users[id] = &repository.User{ID: id, Enabled: true}
+		key := strconv.FormatInt(id, 10)
+		if err := subs.Create(context.Background(), &repository.Subscription{UserID: id, Token: "long-" + key, ShortCode: "short-" + key}); err != nil {
+			t.Fatal(err)
+		}
+		for _, proto := range []string{"vless", "trojan"} {
+			err := proxies.Create(context.Background(), &repository.Proxy{
+				UserID: id, Name: proto, Protocol: proto, Enabled: true, Host: "edge.example.org", Port: 443,
+				Settings: map[string]any{"uuid": "test-uuid", "password": "test-password"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	log := logger.NewNopLogger()
+	svc := subscription.NewService(subs, users, proxies, log, "https://example.org").WithShadowrocketVLESSOnlyUsers([]int64{17})
+	h := NewSubscriptionHandler(svc, log)
+	router := gin.New()
+	router.GET("/api/subscription/:token", h.GetContent)
+	router.GET("/s/:code", h.GetShortContent)
+	const phone = "Shadowrocket/3488 CFNetwork/1 Darwin/1 (iPhone)"
+	for _, tc := range []struct {
+		path, ua string
+		want     int
+	}{
+		{"/api/subscription/long-17?format=clashmeta", phone, 1},
+		{"/s/short-17?format=mihomo", phone, 1},
+		{"/api/subscription/long-17?clash=3", phone, 1},
+		{"/s/short-17?format=clash.meta", "shadowrocket/3488", 1},
+		{"/api/subscription/long-17?format=clashmeta", "Clash-Verge/2.0", 2},
+		{"/s/short-17?clash=3", "Mihomo", 2},
+		{"/s/short-18?format=clashmeta", phone, 2},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("User-Agent", tc.ua)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var doc struct{ Proxies []struct{ Type string } }
+		if err := yaml.Unmarshal(rec.Body.Bytes(), &doc); err != nil || rec.Code != http.StatusOK || len(doc.Proxies) != tc.want || (tc.want == 1 && doc.Proxies[0].Type != "vless") {
+			t.Errorf("%s (%s): want %d YAML proxies, got %v (status %d, err %v)", tc.path, tc.ua, tc.want, doc.Proxies, rec.Code, err)
 		}
 	}
 }

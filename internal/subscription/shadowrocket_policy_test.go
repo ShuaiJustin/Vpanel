@@ -71,4 +71,17 @@ func TestShadowrocketVLESSOnlyScopedToAccountAndFormat(t *testing.T) {
 	require.Nil(t, opts.Protocols)
 	require.Equal(t, other, generate(bob, FormatShadowrocket, nil))
 	require.Equal(t, desktop, generate(alice, FormatClashMeta, nil))
+
+	// A single saved URL must keep its YAML schema and desktop fallback
+	// groups. Neither set of supplementary routes may leak into the phone.
+	phone := &ContentOptions{DetectedClient: FormatShadowrocket}
+	yaml := generate(alice, FormatClashMeta, phone)
+	require.Equal(t, generate(alice, FormatClashMeta, &ContentOptions{Protocols: []string{"vless"}}), yaml)
+	require.Equal(t, 3, strings.Count(yaml, "type: vless"))
+	require.NotContains(t, yaml, "TUIC")
+	require.NotContains(t, yaml, "Hysteria2")
+	require.Nil(t, phone.Protocols)
+	require.Equal(t, desktop, generate(alice, FormatClashMeta, &ContentOptions{DetectedClient: FormatClashMeta}))
+	require.Equal(t, generate(bob, FormatClashMeta, nil), generate(bob, FormatClashMeta, phone))
+	require.Equal(t, yaml, generate(alice, FormatClashMeta, phone))
 }

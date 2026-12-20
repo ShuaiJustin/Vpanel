@@ -46,11 +46,12 @@ const maxSubscriptionTokenAttempts = 5
 
 // ContentOptions represents options for content generation.
 type ContentOptions struct {
-	Protocols        []string // Filter by protocols
-	Include          []int64  // Include specific proxy IDs
-	Exclude          []int64  // Exclude specific proxy IDs
-	RenameTemplate   string   // Custom naming template
-	SubscriptionName string   // Client-facing profile/group name
+	DetectedClient   ClientFormat // User-Agent detection, independent of the requested output format
+	Protocols        []string     // Filter by protocols
+	Include          []int64      // Include specific proxy IDs
+	Exclude          []int64      // Exclude specific proxy IDs
+	RenameTemplate   string       // Custom naming template
+	SubscriptionName string       // Client-facing profile/group name
 }
 
 // SubscriptionInfo represents subscription information for display.
@@ -849,10 +850,13 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 		return nil, "", "", err
 	}
 
-	// Apply the preference before filtering and loading supplementary QUIC
-	// routes. Keep the caller's options intact when reusing them across clients.
-	if format == FormatShadowrocket && (options == nil || len(options.Protocols) == 0) &&
-		slices.Contains(s.shadowrocketVLESSOnlyUsers, userID) {
+	// A saved Clash Meta URL can be shared between Shadowrocket and desktop
+	// Mihomo. Preserve the requested encoding and filter only the phone's list.
+	shadowrocket := format == FormatShadowrocket ||
+		(format == FormatClashMeta && options != nil && options.DetectedClient == FormatShadowrocket)
+	vlessOnly := shadowrocket && (options == nil || len(options.Protocols) == 0) &&
+		slices.Contains(s.shadowrocketVLESSOnlyUsers, userID)
+	if vlessOnly {
 		var filtered ContentOptions
 		if options != nil {
 			filtered = *options
@@ -890,6 +894,12 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 		return nil, "", "", fmt.Errorf("failed to generate content: %w", err)
 	}
 
+	if vlessOnly {
+		// Successful HTTP request logs omit sensitive URL parameters. Log
+		// only the effective format and count, never the URL or node details.
+		s.logger.Info("applied Shadowrocket VLESS filter",
+			logger.F("format", string(format)), logger.F("selected_proxies", len(proxies)))
+	}
 	return content, contentType, fileExt, nil
 }
 
