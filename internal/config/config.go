@@ -38,6 +38,7 @@ type ServerConfig struct {
 	Mode                       string        `yaml:"mode" env:"V_SERVER_MODE" default:"debug"`
 	BaseURL                    string        `yaml:"base_url" env:"V_SERVER_BASE_URL" default:""`
 	SubscriptionUpdateInterval int           `yaml:"subscription_update_interval" env:"V_SERVER_SUBSCRIPTION_UPDATE_INTERVAL" default:"24"`
+	ShadowrocketVLESSOnlyUsers []int64       `yaml:"shadowrocket_vless_only_users,omitempty" json:"-"`
 	ReadTimeout                time.Duration `yaml:"read_timeout" env:"V_SERVER_READ_TIMEOUT" default:"30s"`
 	WriteTimeout               time.Duration `yaml:"write_timeout" env:"V_SERVER_WRITE_TIMEOUT" default:"10m"`
 	IdleTimeout                time.Duration `yaml:"idle_timeout" env:"V_SERVER_IDLE_TIMEOUT" default:"60s"`
@@ -264,6 +265,13 @@ func (cfg *Config) validateServer(errs *ValidationErrors) {
 	validModes := map[string]bool{"debug": true, "release": true, "test": true}
 	if !validModes[strings.ToLower(cfg.Server.Mode)] {
 		errs.Add("server.mode", "must be one of: debug, release, test")
+	}
+
+	for _, id := range cfg.Server.ShadowrocketVLESSOnlyUsers {
+		if id <= 0 {
+			errs.Add("server.shadowrocket_vless_only_users", "user IDs must be positive")
+			break
+		}
 	}
 
 	if cfg.Server.ReadTimeout < 0 {

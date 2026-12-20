@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +91,9 @@ type Service struct {
 	logger           logger.Logger
 	baseURL          string
 	proxyDial        subscriptionProxyDialFunc
+
+	shadowrocketVLESSOnlyUsers []int64
+	routeFiles                 []string
 }
 
 type subscriptionProxyDialFunc func(ctx context.Context, target string, timeout time.Duration) (net.Conn, error)
@@ -109,7 +113,15 @@ func NewService(
 		logger:           log,
 		baseURL:          baseURL,
 		proxyDial:        defaultSubscriptionProxyDial,
+		routeFiles:       []string{"/app/configs/shadowrocket-routes.json", "/app/configs/account-routes.json"},
 	}
+}
+
+// WithShadowrocketVLESSOnlyUsers sets an account-specific default for unfiltered
+// Shadowrocket links. Explicit protocol filters and other clients keep their own selection.
+func (s *Service) WithShadowrocketVLESSOnlyUsers(ids []int64) *Service {
+	s.shadowrocketVLESSOnlyUsers = slices.Clone(ids)
+	return s
 }
 
 // WithNodeRepository injects node repository for node-aware server resolution.
@@ -837,7 +849,17 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 		return nil, "", "", err
 	}
 
-	// Apply filters
+	// Apply the preference before filtering and loading supplementary QUIC
+	// routes. Keep the caller's options intact when reusing them across clients.
+	if format == FormatShadowrocket && (options == nil || len(options.Protocols) == 0) &&
+		slices.Contains(s.shadowrocketVLESSOnlyUsers, userID) {
+		var filtered ContentOptions
+		if options != nil {
+			filtered = *options
+		}
+		filtered.Protocols = []string{subgenerators.ProtocolVLESS}
+		options = &filtered
+	}
 	proxies = s.FilterProxies(proxies, options)
 	if len(proxies) == 0 {
 		return nil, "", "", errors.NewValidationError(
@@ -859,7 +881,7 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 	}
 
 	if g, ok := generator.(interface{ LoadRoutes(int64, ...string) }); ok && (options == nil || len(options.Protocols) == 0) {
-		g.LoadRoutes(userID, "/app/configs/shadowrocket-routes.json", "/app/configs/account-routes.json")
+		g.LoadRoutes(userID, s.routeFiles...)
 	}
 
 	// Generate content

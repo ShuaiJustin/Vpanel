@@ -20,6 +20,9 @@ server:
   # Subscription clients suggested update interval (hours)
   # 对应订阅响应头: Profile-Update-Interval
   subscription_update_interval: 24
+  # 仅为列表中的用户默认下发 VLESS 格式的 Shadowrocket 订阅。
+  # 填写用户 ID，例如 [12, 34]。不影响其他客户端或节点上的协议服务。
+  shadowrocket_vless_only_users: []
   # Read timeout for HTTP requests
   read_timeout: "30s"
   # Write timeout for HTTP responses

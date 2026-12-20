@@ -677,3 +677,30 @@ func generateString(length int) string {
 	}
 	return string(result)
 }
+
+func TestShadowrocketVLESSOnlyUsers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.yaml")
+	for _, tc := range []struct {
+		list  string
+		valid bool
+	}{
+		{"[]", true}, {"[17, 42]", true}, {"[0]", false}, {"[-1]", false},
+	} {
+		if err := os.WriteFile(path, []byte("server:\n  shadowrocket_vless_only_users: "+tc.list+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := NewLoader(path).Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.list == "[17, 42]" {
+			ids := cfg.Server.ShadowrocketVLESSOnlyUsers
+			if len(ids) != 2 || ids[0] != 17 || ids[1] != 42 {
+				t.Fatalf("wrong account IDs: %v", ids)
+			}
+		}
+		if hasValidationError(cfg.Validate(), "server.shadowrocket_vless_only_users") == tc.valid {
+			t.Errorf("unexpected validation result for %s", tc.list)
+		}
+	}
+}

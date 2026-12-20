@@ -232,7 +232,9 @@ func (r *Router) Setup() {
 		r.repos.Proxy,
 		r.logger,
 		r.config.GetBaseURL(),
-	).WithNodeRepository(r.repos.Node)
+	).
+		WithNodeRepository(r.repos.Node).
+		WithShadowrocketVLESSOnlyUsers(r.config.Server.ShadowrocketVLESSOnlyUsers)
 	subscriptionHandler := handlers.NewSubscriptionHandler(subscriptionService, r.logger, r.config.Server.SubscriptionUpdateInterval).
 		WithIPService(ipService)
 

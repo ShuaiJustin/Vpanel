@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -1249,5 +1250,45 @@ func TestGetAccessIPs_ReturnsSubscriptionAccessList(t *testing.T) {
 	}
 	if response.List[0].IP != "203.0.113.88" || response.List[0].Country != "Japan" || response.List[0].AccessCount != 3 {
 		t.Fatalf("unexpected subscription access entry: %+v", response.List[0])
+	}
+}
+
+func TestShadowrocketAccountDefaultsForLongAndShortLinks(t *testing.T) {
+	subs, users, proxies := newMockSubscriptionRepo(), newMockUserRepo(), newMockProxyRepo()
+	user := &repository.User{ID: 17, Enabled: true}
+	users.users[user.ID] = user
+	sub := &repository.Subscription{UserID: user.ID, Token: "long-test-token", ShortCode: "short123"}
+	if err := subs.Create(context.Background(), sub); err != nil {
+		t.Fatal(err)
+	}
+	for _, proto := range []string{"vless", "trojan"} {
+		if err := proxies.Create(context.Background(), &repository.Proxy{
+			UserID: user.ID, Name: proto, Protocol: proto, Enabled: true, Host: "edge.example.org", Port: 443,
+			Settings: map[string]any{"uuid": "test-uuid", "password": "test-password"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := logger.NewNopLogger()
+	svc := subscription.NewService(subs, users, proxies, log, "https://example.org").WithShadowrocketVLESSOnlyUsers([]int64{user.ID})
+	h := NewSubscriptionHandler(svc, log)
+	router := gin.New()
+	router.GET("/api/subscription/:token", h.GetContent)
+	router.GET("/s/:code", h.GetShortContent)
+	for _, tc := range []struct{ path, ua, scheme string }{
+		{"/api/subscription/long-test-token", "Shadowrocket/3082", "vless"},
+		{"/s/short123?format=auto", "Shadowrocket/3082", "vless"},
+		{"/s/short123?format=shadowrocket", "Mozilla/5.0", "vless"},
+		{"/api/subscription/long-test-token?format=shadowrocket&protocols=trojan", "Shadowrocket", "trojan"},
+		{"/api/subscription/long-test-token", "Shadowrocket/3082", "vless"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("User-Agent", tc.ua)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		body, err := base64.StdEncoding.DecodeString(rec.Body.String())
+		if rec.Code != http.StatusOK || err != nil || !strings.HasPrefix(string(body), tc.scheme+"://") || strings.Contains(string(body), "\n") {
+			t.Errorf("%s: expected only %s, got status %d, decode error %v", tc.path, tc.scheme, rec.Code, err)
+		}
 	}
 }
