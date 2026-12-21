@@ -84,4 +84,22 @@ func TestShadowrocketVLESSOnlyScopedToAccountAndFormat(t *testing.T) {
 	require.Equal(t, desktop, generate(alice, FormatClashMeta, &ContentOptions{DetectedClient: FormatClashMeta}))
 	require.Equal(t, generate(bob, FormatClashMeta, nil), generate(bob, FormatClashMeta, phone))
 	require.Equal(t, yaml, generate(alice, FormatClashMeta, phone))
+
+	// Desktop-only defaults must not change a phone using the same YAML URL.
+	s.WithShadowrocketVLESSOnlyUsers(nil).WithClashMetaVLESSOnlyUsers([]int64{alice})
+	require.Equal(t, desktop, generate(alice, FormatClashMeta, phone))
+	require.Equal(t, before, generate(alice, FormatShadowrocket, nil))
+	require.Equal(t, yaml, generate(alice, FormatClashMeta, nil))
+	require.Equal(t, desktop, generate(bob, FormatClashMeta, nil))
+
+	s.WithShadowrocketVLESSOnlyUsers([]int64{alice})
+	for _, client := range []ClientFormat{FormatShadowrocket, FormatClashMeta} {
+		opts := &ContentOptions{DetectedClient: client}
+		require.Equal(t, yaml, generate(alice, FormatClashMeta, opts))
+		require.Nil(t, opts.Protocols)
+		require.Equal(t, desktop, generate(bob, FormatClashMeta, opts))
+	}
+	require.Contains(t, yaml, "type: fallback")
+	require.Contains(t, yaml, "type: url-test")
+	require.Equal(t, want, generate(alice, FormatShadowrocket, nil))
 }

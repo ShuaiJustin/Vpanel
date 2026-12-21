@@ -234,7 +234,8 @@ func (r *Router) Setup() {
 		r.config.GetBaseURL(),
 	).
 		WithNodeRepository(r.repos.Node).
-		WithShadowrocketVLESSOnlyUsers(r.config.Server.ShadowrocketVLESSOnlyUsers)
+		WithShadowrocketVLESSOnlyUsers(r.config.Server.ShadowrocketVLESSOnlyUsers).
+		WithClashMetaVLESSOnlyUsers(r.config.Server.ClashMetaVLESSOnlyUsers)
 	subscriptionHandler := handlers.NewSubscriptionHandler(subscriptionService, r.logger, r.config.Server.SubscriptionUpdateInterval).
 		WithIPService(ipService)
 

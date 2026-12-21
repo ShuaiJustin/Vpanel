@@ -39,6 +39,7 @@ type ServerConfig struct {
 	BaseURL                    string        `yaml:"base_url" env:"V_SERVER_BASE_URL" default:""`
 	SubscriptionUpdateInterval int           `yaml:"subscription_update_interval" env:"V_SERVER_SUBSCRIPTION_UPDATE_INTERVAL" default:"24"`
 	ShadowrocketVLESSOnlyUsers []int64       `yaml:"shadowrocket_vless_only_users,omitempty" json:"-"`
+	ClashMetaVLESSOnlyUsers    []int64       `yaml:"clash_meta_vless_only_users,omitempty" json:"-"`
 	ReadTimeout                time.Duration `yaml:"read_timeout" env:"V_SERVER_READ_TIMEOUT" default:"30s"`
 	WriteTimeout               time.Duration `yaml:"write_timeout" env:"V_SERVER_WRITE_TIMEOUT" default:"10m"`
 	IdleTimeout                time.Duration `yaml:"idle_timeout" env:"V_SERVER_IDLE_TIMEOUT" default:"60s"`
@@ -267,10 +268,18 @@ func (cfg *Config) validateServer(errs *ValidationErrors) {
 		errs.Add("server.mode", "must be one of: debug, release, test")
 	}
 
-	for _, id := range cfg.Server.ShadowrocketVLESSOnlyUsers {
-		if id <= 0 {
-			errs.Add("server.shadowrocket_vless_only_users", "user IDs must be positive")
-			break
+	for _, list := range []struct {
+		key string
+		ids []int64
+	}{
+		{"server.shadowrocket_vless_only_users", cfg.Server.ShadowrocketVLESSOnlyUsers},
+		{"server.clash_meta_vless_only_users", cfg.Server.ClashMetaVLESSOnlyUsers},
+	} {
+		for _, id := range list.ids {
+			if id <= 0 {
+				errs.Add(list.key, "user IDs must be positive")
+				break
+			}
 		}
 	}
 

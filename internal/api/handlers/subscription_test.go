@@ -1294,7 +1294,7 @@ func TestShadowrocketAccountDefaultsForLongAndShortLinks(t *testing.T) {
 	}
 }
 
-func TestShadowrocketUsingClashMetaLinks(t *testing.T) {
+func TestAccountDefaultsUsingClashMetaLinks(t *testing.T) {
 	subs, users, proxies := newMockSubscriptionRepo(), newMockUserRepo(), newMockProxyRepo()
 	for _, id := range []int64{17, 18} {
 		users.users[id] = &repository.User{ID: id, Enabled: true}
@@ -1313,7 +1313,9 @@ func TestShadowrocketUsingClashMetaLinks(t *testing.T) {
 		}
 	}
 	log := logger.NewNopLogger()
-	svc := subscription.NewService(subs, users, proxies, log, "https://example.org").WithShadowrocketVLESSOnlyUsers([]int64{17})
+	svc := subscription.NewService(subs, users, proxies, log, "https://example.org").
+		WithShadowrocketVLESSOnlyUsers([]int64{17}).
+		WithClashMetaVLESSOnlyUsers([]int64{18})
 	h := NewSubscriptionHandler(svc, log)
 	router := gin.New()
 	router.GET("/api/subscription/:token", h.GetContent)
@@ -1330,6 +1332,11 @@ func TestShadowrocketUsingClashMetaLinks(t *testing.T) {
 		{"/api/subscription/long-17?format=clashmeta", "Clash-Verge/2.0", 2},
 		{"/s/short-17?clash=3", "Mihomo", 2},
 		{"/s/short-18?format=clashmeta", phone, 2},
+		{"/api/subscription/long-18", "clash-verge/v2.4.7", 1},
+		{"/api/subscription/long-18?format=auto", "Mihomo", 1},
+		{"/s/short-18?clash=3", "Clash.Meta", 1},
+		{"/s/short-18?format=clashmeta", "Clash-Verge/2.0", 1},
+		{"/s/short-18?format=clashmeta&protocols=vless,trojan", "Clash-Verge/2.0", 2},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.Header.Set("User-Agent", tc.ua)

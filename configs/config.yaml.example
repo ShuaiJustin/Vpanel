@@ -23,6 +23,9 @@ server:
   # 仅为列表中的用户默认下发 VLESS 格式的 Shadowrocket 订阅。
   # 填写用户 ID，例如 [12, 34]。不影响其他客户端或节点上的协议服务。
   shadowrocket_vless_only_users: []
+  # 仅为指定用户的 Clash Verge / Mihomo 订阅默认下发 VLESS，保留自动测速和回退组。
+  # 与 Shadowrocket 的名单相互独立。为空时保留原有多协议订阅。
+  clash_meta_vless_only_users: []
   # Read timeout for HTTP requests
   read_timeout: "30s"
   # Write timeout for HTTP responses

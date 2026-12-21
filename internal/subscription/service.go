@@ -94,6 +94,7 @@ type Service struct {
 	proxyDial        subscriptionProxyDialFunc
 
 	shadowrocketVLESSOnlyUsers []int64
+	clashMetaVLESSOnlyUsers    []int64
 	routeFiles                 []string
 }
 
@@ -123,6 +124,34 @@ func NewService(
 func (s *Service) WithShadowrocketVLESSOnlyUsers(ids []int64) *Service {
 	s.shadowrocketVLESSOnlyUsers = slices.Clone(ids)
 	return s
+}
+
+// WithClashMetaVLESSOnlyUsers sets the VLESS default for Clash Meta / Mihomo subscriptions.
+func (s *Service) WithClashMetaVLESSOnlyUsers(ids []int64) *Service {
+	s.clashMetaVLESSOnlyUsers = slices.Clone(ids)
+	return s
+}
+
+// vlessDefaultClient identifies the policy owner separately from the response
+// encoding. Shadowrocket can consume the same YAML URL as Clash Verge.
+func (s *Service) vlessDefaultClient(userID int64, format ClientFormat, options *ContentOptions) ClientFormat {
+	if options != nil && len(options.Protocols) > 0 {
+		return ""
+	}
+	if format == FormatClashMeta && options != nil && options.DetectedClient == FormatShadowrocket {
+		format = FormatShadowrocket
+	}
+	switch format {
+	case FormatShadowrocket:
+		if slices.Contains(s.shadowrocketVLESSOnlyUsers, userID) {
+			return format
+		}
+	case FormatClashMeta:
+		if slices.Contains(s.clashMetaVLESSOnlyUsers, userID) {
+			return format
+		}
+	}
+	return ""
 }
 
 // WithNodeRepository injects node repository for node-aware server resolution.
@@ -850,13 +879,8 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 		return nil, "", "", err
 	}
 
-	// A saved Clash Meta URL can be shared between Shadowrocket and desktop
-	// Mihomo. Preserve the requested encoding and filter only the phone's list.
-	shadowrocket := format == FormatShadowrocket ||
-		(format == FormatClashMeta && options != nil && options.DetectedClient == FormatShadowrocket)
-	vlessOnly := shadowrocket && (options == nil || len(options.Protocols) == 0) &&
-		slices.Contains(s.shadowrocketVLESSOnlyUsers, userID)
-	if vlessOnly {
+	filterClient := s.vlessDefaultClient(userID, format, options)
+	if filterClient != "" {
 		var filtered ContentOptions
 		if options != nil {
 			filtered = *options
@@ -894,10 +918,10 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 		return nil, "", "", fmt.Errorf("failed to generate content: %w", err)
 	}
 
-	if vlessOnly {
+	if filterClient != "" {
 		// Successful HTTP request logs omit sensitive URL parameters. Log
 		// only the effective format and count, never the URL or node details.
-		s.logger.Info("applied Shadowrocket VLESS filter",
+		s.logger.Info("applied subscription VLESS filter", logger.F("client", string(filterClient)),
 			logger.F("format", string(format)), logger.F("selected_proxies", len(proxies)))
 	}
 	return content, contentType, fileExt, nil
