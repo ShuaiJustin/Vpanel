@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"v/internal/config"
 	"v/internal/database/repository"
 	"v/internal/entitlement"
 	"v/internal/logger"
@@ -95,6 +96,7 @@ type Service struct {
 
 	shadowrocketVLESSOnlyUsers []int64
 	clashMetaVLESSOnlyUsers    []int64
+	clashRoutes                map[int64]config.ClashRoutePolicy
 	routeFiles                 []string
 }
 
@@ -129,6 +131,12 @@ func (s *Service) WithShadowrocketVLESSOnlyUsers(ids []int64) *Service {
 // WithClashMetaVLESSOnlyUsers sets the VLESS default for Clash Meta / Mihomo subscriptions.
 func (s *Service) WithClashMetaVLESSOnlyUsers(ids []int64) *Service {
 	s.clashMetaVLESSOnlyUsers = slices.Clone(ids)
+	return s
+}
+
+// WithClashRoutes configures optional per-account desktop preferences.
+func (s *Service) WithClashRoutes(routes map[int64]config.ClashRoutePolicy) *Service {
+	s.clashRoutes = routes
 	return s
 }
 
@@ -913,7 +921,13 @@ func (s *Service) GenerateContent(ctx context.Context, userID int64, format Clie
 	}
 
 	// Generate content
-	content, err := generator.Generate(proxies, s.buildGeneratorOptions(options))
+	genOpts := s.buildGeneratorOptions(options)
+	if filterClient == FormatClashMeta {
+		route := s.clashRoutes[userID]
+		genOpts.FallbackFirst = route.FallbackFirst
+		genOpts.PreferIPv6 = route.PreferIPv6
+	}
+	content, err := generator.Generate(proxies, genOpts)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("failed to generate content: %w", err)
 	}

@@ -70,13 +70,7 @@ func (h *NodeIPQualityHandler) Get(c *gin.Context) {
 		return
 	}
 
-	var report *node.IPQualityReport
-	if nodeData.IPQualityReport != "" {
-		var parsed node.IPQualityReport
-		if unmarshalErr := json.Unmarshal([]byte(nodeData.IPQualityReport), &parsed); unmarshalErr == nil {
-			report = &parsed
-		}
-	}
+	report := node.ReadIPQualityReport(nodeData.IPQualityReport)
 
 	job := h.getJobSnapshot(nodeData.ID)
 	status := "idle"

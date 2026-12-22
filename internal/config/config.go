@@ -28,6 +28,12 @@ type Config struct {
 	Certificate CertificateConfig `yaml:"certificate"`
 }
 
+// ClashRoutePolicy changes only the order and address preference of existing VLESS endpoints.
+type ClashRoutePolicy struct {
+	FallbackFirst string   `yaml:"fallback_first,omitempty"`
+	PreferIPv6    []string `yaml:"prefer_ipv6,omitempty"`
+}
+
 // ServerConfig contains HTTP server settings.
 type ServerConfig struct {
 	RecoveryNotice             string        `yaml:"-" json:"-"`
@@ -48,6 +54,8 @@ type ServerConfig struct {
 	TLSKey                     string        `yaml:"tls_key" env:"V_SERVER_TLS_KEY" default:""`
 	CORSOrigins                []string      `yaml:"cors_origins" env:"V_SERVER_CORS_ORIGINS"`
 	StaticPath                 string        `yaml:"static_path" env:"V_SERVER_STATIC_PATH" default:"./web/dist"`
+
+	ClashRoutes map[int64]ClashRoutePolicy `yaml:"clash_routes,omitempty" json:"-"`
 }
 
 // DatabaseConfig contains database connection settings.
@@ -283,6 +291,16 @@ func (cfg *Config) validateServer(errs *ValidationErrors) {
 		}
 	}
 
+	for uid, policy := range cfg.Server.ClashRoutes {
+		if uid <= 0 {
+			errs.Add("server.clash_routes", "user IDs must be positive")
+		}
+		for _, host := range append([]string{policy.FallbackFirst}, policy.PreferIPv6...) {
+			if host != "" && (net.ParseIP(host) != nil || !strings.Contains(host, ".") || strings.ContainsAny(host, " /:*?#@\t\n")) {
+				errs.Add("server.clash_routes", "use exact hostnames")
+			}
+		}
+	}
 	if cfg.Server.ReadTimeout < 0 {
 		errs.Add("server.read_timeout", "must be non-negative")
 	}

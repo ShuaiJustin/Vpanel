@@ -709,3 +709,24 @@ func TestSubscriptionVLESSOnlyUsers(t *testing.T) {
 		}
 	}
 }
+
+func TestClashRouteConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, host := range []string{"node.example.org", "192.0.2.1", "*.example.org", "https://edge.example.org"} {
+		data := "server:\n  clash_routes:\n    17:\n      fallback_first: edge.example.org\n      prefer_ipv6: ['" + host + "']\n"
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := NewLoader(path).Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := cfg.Server.ClashRoutes[17]
+		if policy.FallbackFirst != "edge.example.org" || len(policy.PreferIPv6) != 1 || policy.PreferIPv6[0] != host {
+			t.Fatal("route preference lost")
+		}
+		if hasValidationError(cfg.Validate(), "server.clash_routes") == (host == "node.example.org") {
+			t.Errorf("wrong validation for %q", host)
+		}
+	}
+}

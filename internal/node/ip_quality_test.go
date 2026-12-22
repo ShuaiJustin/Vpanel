@@ -1,6 +1,8 @@
 package node
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,5 +130,52 @@ func TestParseIPQualityOutput_ANSIAndMultiObject(t *testing.T) {
 		if m.Name == "ChatGPT" && m.Type != "原生" {
 			t.Fatalf("expected ChatGPT type 原生, got %q", m.Type)
 		}
+	}
+}
+
+func TestIPQualityReputationSeparateFromMail(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"Score":{"one":3,"two":20,"three":"0.05%"},"Mail":{"DNSBlacklist":{"Total":423,"Blacklisted":5}}}`, "low"},
+		{`{"Mail":{"DNSBlacklist":{"Total":423,"Blacklisted":0}}}`, "unknown"},
+		{`{"Score":{"one":99,"two":5,"three":"0.05%"}}`, "mixed"},
+		{`{"Score":{"one":95,"two":77}}`, "high"},
+		{`{"Score":{"one":12,"two":45}}`, "medium"},
+		{`{"Score":{"one":12},"Factor":{"Abuser":{"a":true,"b":true}}}`, "high"},
+	} {
+		r := ParseIPQualityOutput("dual", tc.input, time.Now(), 12)
+		if r.Summary.RiskLevel != tc.want {
+			t.Errorf("%s => %+v, want %s", tc.input, r.Summary, tc.want)
+		}
+	}
+	raw := `{"mode":"dual","ip":"104.168.*.*","risk_scores":[{"level":"low","source":"one","value":"3"}],"blacklist":{"total_checked":423,"listed_count":5},"summary":{"risk_level":"high","headline":"高风险"}}`
+	s := ExtractIPQualitySummary(raw)
+	if s == nil || s.RiskLevel != "low" || !strings.Contains(s.Headline, "5/423") {
+		t.Fatalf("cached summary %+v", s)
+	}
+}
+
+func TestIPQualityStackResults(t *testing.T) {
+	a := `{"Head":{"IP":"203.0.*.*"},"Score":{"a":"20"}}`
+	b := `{"IP":{"Query":"2001:db8::1"},"Score":{"a":"90"}}`
+	r := ParseIPQualityOutput("dual", a+"\n"+b, time.Now(), 123)
+	if r.IPVersion != "IPv4" || r.Alternate == nil || r.Alternate.IPVersion != "IPv6" || r.Alternate.Summary.RiskLevel != "high" || r.Summary.RiskLevel != "low" {
+		t.Fatalf("missing stack: %+v", r.Summary)
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := ExtractIPQualitySummary(string(encoded))
+	if summary == nil || !strings.Contains(summary.Headline, "IPv6") || summary.RiskLevel != "mixed" {
+		t.Fatalf("cached dual stack: %+v", summary)
+	}
+	for _, s := range []string{"unknown", "Not tested", "未知"} {
+		if classifyMediaStatus(s) != "unknown" {
+			t.Errorf("misleading media status %q", s)
+		}
+	}
+	r = ParseIPQualityOutput("dual", `{"Mail":{"Port25":"unknown","test":"不可达"}}`, time.Now(), 25)
+	if r.Port25Open != nil || r.Mail[0].Reachable {
+		t.Fatal("misleading mail status")
 	}
 }

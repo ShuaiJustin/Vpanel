@@ -74,7 +74,7 @@ func toHealthCheckResponse(r *node.HealthCheckResult) *HealthCheckResponse {
 		XrayOk:    r.XrayOk,
 		Latency:   r.Latency,
 		Message:   r.Message,
-		CheckedAt: r.CheckedAt.Format("2006-01-02T15:04:05Z"),
+		CheckedAt: r.CheckedAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -89,7 +89,7 @@ func toHealthCheckResponseFromRepo(hc *repository.HealthCheck) *HealthCheckRespo
 		XrayOk:    hc.XrayOk,
 		Latency:   hc.Latency,
 		Message:   hc.Message,
-		CheckedAt: hc.CheckedAt.Format("2006-01-02T15:04:05Z"),
+		CheckedAt: hc.CheckedAt.UTC().Format(time.RFC3339),
 	}
 }
 

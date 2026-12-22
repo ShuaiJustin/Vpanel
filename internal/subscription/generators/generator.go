@@ -28,6 +28,10 @@ type FormatGenerator interface {
 
 // GeneratorOptions represents options for content generation.
 type GeneratorOptions struct {
+	// Exact existing hosts, never substituted for node names or servers.
+	FallbackFirst string
+	PreferIPv6    []string
+
 	// SubscriptionName is the name of the subscription for display.
 	SubscriptionName string
 

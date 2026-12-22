@@ -26,6 +26,12 @@ server:
   # 仅为指定用户的 Clash Verge / Mihomo 订阅默认下发 VLESS，保留自动测速和回退组。
   # 与 Shadowrocket 的名单相互独立。为空时保留原有多协议订阅。
   clash_meta_vless_only_users: []
+  # 可选。按用户 ID 为桌面默认 VLESS 订阅指定回退首选和优先 IPv6 的域名。
+  # 只匹配已有节点，未匹配时保持原样。示例见下方注释。
+  # clash_routes:
+  #   12:
+  #     fallback_first: edge.example.org
+  #     prefer_ipv6: [other.example.org]
   # Read timeout for HTTP requests
   read_timeout: "30s"
   # Write timeout for HTTP responses

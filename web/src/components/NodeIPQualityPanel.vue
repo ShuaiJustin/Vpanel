@@ -6,7 +6,7 @@
     <template #header>
       <PageSectionHeader
         title="IP 质量体检"
-        subtitle="基于 xykt/IPQuality（IP.Check.Place）通过节点 SSH 检测出口归属、风控评分、流媒体 / AI 解锁与黑名单"
+        subtitle="线路表现来自面板探测。出口信誉和平台可用性来自节点上的 IPQuality 检测。"
         align="center"
       >
         <div class="ipq-actions">
@@ -15,13 +15,13 @@
             size="small"
             :disabled="isRunning"
           >
-            <el-radio-button label="dual">
+            <el-radio-button value="dual">
               双栈
             </el-radio-button>
-            <el-radio-button label="ipv4">
+            <el-radio-button value="ipv4">
               仅 IPv4
             </el-radio-button>
-            <el-radio-button label="ipv6">
+            <el-radio-button value="ipv6">
               仅 IPv6
             </el-radio-button>
           </el-radio-group>
@@ -49,6 +49,35 @@
       v-loading="loading"
       class="ipq-body"
     >
+      <section class="ipq-section ipq-route">
+        <h3 class="ipq-section__title">
+          面板到节点 · TCP 连接
+          <el-button
+            size="small"
+            :loading="historyLoading"
+            @click="fetchHistory"
+          >
+            刷新线路
+          </el-button>
+        </h3>
+        <template v-if="route">
+          <div class="ipq-route-data">
+            <div>延迟中位数<strong>{{ route.median }}</strong></div>
+            <div>95 分位延迟<strong>{{ route.p95 }}</strong></div>
+            <div>超过 1 秒<strong>{{ route.slow }} 次</strong></div>
+            <div>连接失败<strong>{{ route.failed }} / {{ route.total }}</strong></div>
+          </div>
+          <div class="ipq-suitability-card__note">
+            最近 {{ route.total }} 次探测 · {{ route.latest }} 更新。延迟仅统计连接成功的有效样本，实际下载速度还受本地网络影响。
+          </div>
+        </template>
+        <div
+          v-else
+          class="ipq-empty-inline"
+        >
+          {{ historyLoading ? '正在加载线路数据…' : historyError || '暂无线路探测数据' }}
+        </div>
+      </section>
       <el-alert
         v-if="isRunning"
         type="info"
@@ -56,7 +85,7 @@
         :closable="false"
         class="ipq-alert"
         :title="`正在通过 SSH 在目标节点执行 IPQuality 体检（${modeLabel(runningMode)}）...`"
-        description="全量检测包含风控库、流媒体/AI 解锁与 400+ DNSBL 黑名单，通常需要 30–90 秒，结果会自动刷新。"
+        description="检测可能需要几分钟，完成后自动刷新。下方保留上次报告。"
       />
 
       <el-alert
@@ -82,18 +111,35 @@
       <template v-if="report">
         <div class="ipq-summary-bar">
           <div class="ipq-summary-bar__main">
-            <span :class="['ipq-risk-badge', `is-${report.summary?.risk_level || 'unknown'}`]">
-              {{ riskLevelLabel(report.summary?.risk_level) }}
+            <strong class="ipq-summary-bar__headline">出口 IP 报告</strong>
+            <el-radio-group
+              v-if="savedReport?.alternate"
+              v-model="showAlternate"
+              size="small"
+              aria-label="查看出口报告"
+            >
+              <el-radio-button :value="false">
+                {{ savedReport.ip_version }}
+              </el-radio-button>
+              <el-radio-button :value="true">
+                {{ savedReport.alternate.ip_version }}
+              </el-radio-button>
+            </el-radio-group>
+            <span v-else-if="report.mode === 'dual'">
+              双栈检测仅收到 {{ report.ip_version || '一份' }} 结果
             </span>
-            <strong class="ipq-summary-bar__headline">
-              {{ report.summary?.headline || '体检已完成' }}
-            </strong>
+            <span v-else>{{ modeLabel(report.mode) }}</span>
           </div>
           <div class="ipq-summary-bar__meta">
-            <span>检测模式：{{ modeLabel(report.mode) }}</span>
-            <span v-if="report.duration_ms">耗时：{{ (report.duration_ms / 1000).toFixed(1) }}s</span>
-            <span v-if="checkedAtDisplay">时间：{{ checkedAtDisplay }}</span>
-            <span v-if="report.script_version">脚本：{{ report.script_version }}</span>
+            <span v-if="checkedAtDisplay">{{ checkedAtDisplay }}</span>
+            <span v-if="report.duration_ms">耗时 {{ (report.duration_ms / 1000).toFixed(1) }} 秒</span>
+            <span v-if="report.script_version">{{ report.script_version }}</span>
+          </div>
+          <div
+            v-if="ageDays >= 1"
+            class="ipq-age"
+          >
+            这是 {{ ageDays }} 天前的报告，出口信誉和站点结果可能已变化。
           </div>
         </div>
 
@@ -239,20 +285,24 @@
             <div class="ipq-kv-list">
               <div class="ipq-kv">
                 <span>DNSBL 黑名单</span>
-                <strong :class="report.blacklist?.listed_count > 0 ? 'is-danger-text' : 'is-success-text'">
-                  黑名单 {{ report.blacklist?.listed_count || 0 }}
+                <strong
+                  v-if="report.blacklist?.total_checked || report.blacklist?.listed_count"
+                  :class="report.blacklist?.listed_count > 0 ? 'is-danger-text' : 'is-success-text'"
+                >
+                  命中 {{ report.blacklist?.listed_count || 0 }}
                   <template v-if="report.blacklist?.marked_count"> · 标记 {{ report.blacklist.marked_count }}</template>
                   <template v-if="report.blacklist?.clean_count"> · 正常 {{ report.blacklist.clean_count }}</template>
-                  / 共 {{ report.blacklist?.total_checked || 0 }}
+                  <template v-if="report.blacklist?.total_checked"> / 共 {{ report.blacklist.total_checked }}</template>
                 </strong>
+                <span v-else>未检测</span>
               </div>
               <div
                 v-if="report.port25_open !== undefined && report.port25_open !== null"
                 class="ipq-kv"
               >
-                <span>本地 25 端口</span>
+                <span>出站 TCP 25</span>
                 <span :class="['ipq-pill', report.port25_open ? 'is-low' : 'is-high']">
-                  {{ report.port25_open ? '开放' : '关闭 / 阻断' }}
+                  {{ report.port25_open ? '可达' : '未连通' }}
                 </span>
               </div>
               <div
@@ -378,10 +428,10 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import PageSectionHeader from '@/components/PageSectionHeader.vue'
-import { nodesApi } from '@/api'
+import { nodesApi, nodeHealthApi } from '@/api'
 import { copyText } from '@/utils/clipboard'
 import { extractErrorMessage } from '@/utils/entitlement'
 
@@ -405,7 +455,54 @@ const startedAt = ref('')
 const checkedAt = ref('')
 const jobError = ref('')
 const sshDefaults = ref(null)
-const report = ref(null)
+const savedReport = ref(null)
+const showAlternate = ref(false)
+const report = computed(() => showAlternate.value && savedReport.value?.alternate
+  ? savedReport.value.alternate
+  : savedReport.value)
+const ageDays = computed(() => {
+  const checked = Date.parse(report.value?.checked_at || checkedAt.value)
+  return Number.isFinite(checked) ? Math.floor((nowTick.value - checked) / 86400000) : 0
+})
+const historyLoading = ref(false)
+const historyError = ref('')
+const history = ref([])
+const route = computed(() => {
+  const rows = history.value
+  if (!rows.length) return null
+  const times = rows.filter(r => r.tcp_ok && Number.isFinite(r.latency) && r.latency > 0)
+    .map(r => r.latency).sort((a, b) => a - b)
+  const ms = n => Number.isFinite(n) ? n + ' ms' : '—'
+  const mid = Math.floor(times.length / 2)
+  const last = Date.parse(rows[0].checked_at)
+  return {
+    latest: Number.isFinite(last) ? new Date(last).toLocaleString('zh-CN') : '时间未知',
+    median: ms(times.length % 2 ? times[mid] : (times[mid - 1] + times[mid]) / 2),
+    p95: ms(times[Math.ceil(times.length * 0.95) - 1]),
+    slow: times.filter(t => t > 1000).length,
+    failed: rows.filter(r => r.tcp_ok === false).length,
+    total: rows.length
+  }
+})
+
+let generation = 0
+const fetchHistory = async () => {
+  if (!props.nodeId) return
+  const current = generation
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const res = await nodeHealthApi.getHistory(props.nodeId, { limit: 120 })
+    if (current === generation) history.value = res?.history || []
+  } catch {
+    if (current === generation) {
+      history.value = []
+      historyError.value = '线路数据加载失败，请重试'
+    }
+  } finally {
+    if (current === generation) historyLoading.value = false
+  }
+}
 const rawPanels = ref([])
 const nowTick = ref(Date.now())
 
@@ -434,8 +531,9 @@ const checkedAtDisplay = computed(() => {
   return Number.isNaN(dt.getTime()) ? String(raw) : dt.toLocaleString('zh-CN')
 })
 
+const ansiColor = new RegExp(String.fromCharCode(27) + '\\[?[0-9;]*[a-zA-Z]', 'g')
 const cleanField = (val) => {
-  const s = String(val || '').replace(/\x1b\[?[0-9;]*[a-zA-Z]/g, '').trim()
+  const s = String(val ?? '').replace(ansiColor, '').trim()
   return ['null', 'n/a', 'none', 'undefined', '-'].includes(s.toLowerCase()) ? '' : s
 }
 
@@ -541,50 +639,40 @@ const suitabilityCards = computed(() => {
   const mediaList = r.media || []
   const chatgpt = mediaList.find(m => /chatgpt|openai/i.test(m.name))
   const risk = r.summary?.risk_level || 'unknown'
-  const unlocked = r.summary?.unlocked_count || 0
-  const totalMedia = mediaList.length
+  const scores = displayRiskScores.value
+  const abuse = displayFactors.value.find(f => f.key === 'Abuser')
+  const proxyCard = {
+    key: 'proxy', title: 'IP 风控', verdict: riskLevelLabel(risk), level: risk,
+    note: [
+      scores.length ? `${scores.length} 家评分，${scores.filter(s => s.level === 'high').length} 家偏高` : '暂无有效评分',
+      abuse?.checked_count ? `滥用标记 ${abuse.flagged_count}/${abuse.checked_count}` : '无滥用检测数据'
+    ].join(' · ')
+  }
+  const aiCard = {
+    key: 'ai', title: 'ChatGPT', verdict: chatgpt?.status || '未检测',
+    level: chatgpt?.level === 'unlocked' ? 'low' : chatgpt?.level === 'blocked' ? 'high' : chatgpt?.level === 'limited' ? 'medium' : 'unknown',
+    note: chatgpt ? [cleanField(chatgpt.region), cleanField(chatgpt.type), '仅代表检测时的访问结果'].filter(Boolean).join(' · ') : '报告未提供此项'
+  }
+  const media = mediaList.filter(m => m !== chatgpt)
+  const unlocked = media.filter(m => m.level === 'unlocked').length
+  const blocked = media.filter(m => m.level === 'blocked').length
+  const limited = media.filter(m => m.level === 'limited').length
+  const unknown = media.length - unlocked - blocked - limited
+  const mediaCard = {
+    key: 'media', title: '其他平台', verdict: media.length ? `${unlocked}/${media.length} 解锁` : '未检测',
+    level: unknown === media.length ? 'unknown' : unlocked === media.length ? 'low' : blocked === media.length ? 'high' : 'medium',
+    note: media.length ? `受限 ${limited} · 屏蔽 ${blocked} · 未知 ${unknown}` : '暂无平台结果'
+  }
+  const listed = r.blacklist?.listed_count || 0
+  const checked = r.blacklist?.total_checked || 0
+  const mailCard = {
+    key: 'mail', title: '邮件投递',
+    verdict: r.port25_open == null ? '端口未检测' : r.port25_open ? '25 端口可达' : '25 端口未通',
+    level: listed || r.port25_open === false ? 'medium' : r.port25_open && checked ? 'low' : 'unknown',
+    note: (checked || listed ? `DNSBL 命中 ${listed}/${checked || '未知'}` : 'DNSBL 未检测') + '，仅用于邮件评估'
+  }
 
-  const aiCard = (() => {
-    if (chatgpt?.level === 'unlocked' && risk !== 'high') {
-      return { key: 'ai', title: 'AI 工具（ChatGPT）', verdict: '推荐', level: 'low', note: `已解锁${chatgpt.region ? ` (${cleanField(chatgpt.region)})` : ''}，风控表现良好` }
-    }
-    if (chatgpt?.level === 'unlocked') {
-      return { key: 'ai', title: 'AI 工具（ChatGPT）', verdict: '可用', level: 'medium', note: '已解锁但部分库风控偏高，偶发验证' }
-    }
-    return { key: 'ai', title: 'AI 工具（ChatGPT）', verdict: chatgpt ? '受限' : '待评估', level: chatgpt ? 'high' : 'unknown', note: chatgpt ? `状态：${chatgpt.status}` : '未检测到 ChatGPT 项' }
-  })()
-
-  const mediaCard = (() => {
-    if (!totalMedia) return { key: 'media', title: '流媒体解锁', verdict: '待评估', level: 'unknown', note: '暂无流媒体检测项' }
-    const ratio = unlocked / totalMedia
-    if (ratio >= 0.7) return { key: 'media', title: '流媒体解锁', verdict: '全面解锁', level: 'low', note: `已解锁 ${unlocked}/${totalMedia} 项主流平台` }
-    if (unlocked > 0) return { key: 'media', title: '流媒体解锁', verdict: '部分解锁', level: 'medium', note: `已解锁 ${unlocked}/${totalMedia} 项，部分平台受限` }
-    return { key: 'media', title: '流媒体解锁', verdict: '受限', level: 'high', note: `0/${totalMedia} 解锁，不适合流媒体` }
-  })()
-
-  const proxyCard = (() => {
-    const abuser = displayFactors.value.find(f => f.key === 'Abuser')
-    const proxyFlag = displayFactors.value.find(f => f.key === 'Proxy')
-    if (risk === 'low' && (!abuser || abuser.flagged_count === 0) && (!proxyFlag || proxyFlag.flagged_count === 0)) {
-      return { key: 'proxy', title: '日常代理 / 防盾', verdict: '纯净推荐', level: 'low', note: '低风控且无代理/滥用标记，适合日常使用' }
-    }
-    if (risk === 'high' || (abuser && abuser.flagged_count >= 2)) {
-      return { key: 'proxy', title: '日常代理 / 防盾', verdict: '易触发验证', level: 'high', note: '高风险或存在滥用记录，访问敏感站点易弹盾' }
-    }
-    return { key: 'proxy', title: '日常代理 / 防盾', verdict: '良好', level: 'medium', note: '常规浏览与代理可用，个别站点可能需验证' }
-  })()
-
-  const mailCard = (() => {
-    if (r.port25_open === true && (r.blacklist?.listed_count || 0) === 0) {
-      return { key: 'mail', title: '邮件发信', verdict: '支持发信', level: 'low', note: '25 端口开放且无 DNSBL 黑名单命中' }
-    }
-    if (r.port25_open === false) {
-      return { key: 'mail', title: '邮件发信', verdict: '25 端口阻断', level: 'medium', note: '机房默认封禁 25 端口，常规代理不受影响' }
-    }
-    return { key: 'mail', title: '邮件发信', verdict: '待评估', level: 'unknown', note: '未检测到 25 端口状态' }
-  })()
-
-  return [aiCard, mediaCard, proxyCard, mailCard]
+  return [proxyCard, aiCard, mediaCard, mailCard]
 })
 
 const handleCopySummary = async () => {
@@ -592,7 +680,8 @@ const handleCopySummary = async () => {
   const r = report.value
   const lines = [
     `【IP 质量体检摘要】`,
-    `综合评估：${r.summary?.headline || riskLevelLabel(r.summary?.risk_level)}`,
+    `检测时间：${checkedAtDisplay.value || "未知"}`,
+    `出口报告：${r.summary?.headline || riskLevelLabel(r.summary?.risk_level)}`,
     `出口 IP：${r.ip || '-'} | ASN：${r.asn ? `AS${String(r.asn).replace(/^AS/i, '')}` : '-'} | 组织：${r.organization || '-'}`,
     `归属地：${locationText.value}${r.ip_type ? ` | 属性：${r.ip_type}` : ''}`,
     displayRiskScores.value.length
@@ -641,7 +730,7 @@ const modeLabel = (mode) => {
 }
 
 const riskLevelLabel = (level) => {
-  const map = { low: '低风险', medium: '中等风险', high: '高风险', unknown: '待评估' }
+  const map = { low: '较低', medium: '需关注', mixed: '评分分歧', high: '偏高', unknown: '待评估' }
   return map[level] || '待评估'
 }
 
@@ -675,10 +764,12 @@ const startPolling = () => {
 
 const fetchIPQuality = async ({ silent = false } = {}) => {
   if (!props.nodeId) return
+  const current = generation
   if (!silent) loading.value = true
   const wasRunning = status.value === 'running'
   try {
     const res = await nodesApi.getIPQuality(props.nodeId)
+    if (current !== generation) return
     status.value = res?.status || 'idle'
     runningMode.value = res?.mode || selectedMode.value
     startedAt.value = res?.started_at || ''
@@ -687,9 +778,9 @@ const fetchIPQuality = async ({ silent = false } = {}) => {
     if (res?.ssh_defaults) {
       sshDefaults.value = res.ssh_defaults
     }
-    if (res?.report) {
-      report.value = res.report
-    }
+    savedReport.value = res?.report || null
+    nowTick.value = Date.now()
+    if (!savedReport.value?.alternate) showAlternate.value = false
     if (status.value === 'running') {
       if (!pollTimer) startPolling()
     } else {
@@ -701,16 +792,17 @@ const fetchIPQuality = async ({ silent = false } = {}) => {
       }
     }
   } catch (error) {
-    if (!silent) {
+    if (current === generation && !silent) {
       ElMessage.error(extractErrorMessage(error) || '加载 IP 质量体检状态失败')
     }
   } finally {
-    if (!silent) loading.value = false
+    if (current === generation && !silent) loading.value = false
   }
 }
 
 const handleRun = async () => {
   if (!props.nodeId || isRunning.value || starting.value) return
+  const current = generation
   starting.value = true
   jobError.value = ''
   try {
@@ -719,6 +811,7 @@ const handleRun = async () => {
       payload.ssh = props.sshPayload
     }
     const res = await nodesApi.runIPQuality(props.nodeId, payload)
+    if (current !== generation) return
     status.value = res?.status || 'running'
     runningMode.value = res?.mode || selectedMode.value
     startedAt.value = res?.started_at || new Date().toISOString()
@@ -726,27 +819,32 @@ const handleRun = async () => {
     ElMessage.success(res?.message || 'IP 质量体检已开始')
     startPolling()
   } catch (error) {
+    if (current !== generation) return
     const msg = extractErrorMessage(error) || '启动 IP 质量体检失败'
     jobError.value = msg
     ElMessage.error(msg)
   } finally {
-    starting.value = false
+    if (current === generation) starting.value = false
   }
 }
 
 watch(() => props.nodeId, () => {
   stopPolling()
-  report.value = null
+  generation++
+  checkedAt.value = ''
+  savedReport.value = null
+  starting.value = false
+  sshDefaults.value = null
+  history.value = []
+  showAlternate.value = false
   jobError.value = ''
   status.value = 'idle'
   fetchIPQuality()
-})
-
-onMounted(() => {
-  fetchIPQuality()
-})
+  fetchHistory()
+}, { immediate: true })
 
 onBeforeUnmount(() => {
+  generation++
   stopPolling()
 })
 </script>
@@ -799,13 +897,6 @@ onBeforeUnmount(() => {
   gap: 12px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
-}
-
-.ipq-risk-badge {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
 }
 
 .ipq-grid {
@@ -994,7 +1085,7 @@ onBeforeUnmount(() => {
 
 .ipq-media-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -1015,8 +1106,7 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-primary);
 }
 
-.ipq-pill,
-.ipq-risk-badge {
+.ipq-pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
@@ -1031,7 +1121,7 @@ onBeforeUnmount(() => {
   color: #047857;
 }
 
-.is-medium {
+:is(.is-medium, .is-mixed) {
   background: rgba(245, 158, 11, 0.16);
   color: #b45309;
 }
@@ -1046,17 +1136,17 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-secondary);
 }
 
-:global(html.dark) .is-low {
+html.dark .ipq-card .is-low {
   background: rgba(16, 185, 129, 0.2);
   color: #6ee7b7;
 }
 
-:global(html.dark) .is-medium {
+html.dark .ipq-card :is(.is-medium, .is-mixed) {
   background: rgba(245, 158, 11, 0.22);
   color: #fcd34d;
 }
 
-:global(html.dark) .is-high {
+html.dark .ipq-card .is-high {
   background: rgba(239, 68, 68, 0.22);
   color: #fca5a5;
 }
@@ -1093,7 +1183,45 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
+.ipq-route-data {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.ipq-route-data strong {
+  display: block;
+  color: var(--el-text-color-primary);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+
+.ipq-age {
+  width: 100%;
+  font-size: 13px;
+  color: var(--el-color-warning);
+}
+
+.ipq-section__title, .ipq-media-item, .ipq-suitability-card__top, .ipq-kv {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ipq-media-item, .ipq-section, .ipq-summary-bar__main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 900px) {
+  .ipq-route-data { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ipq-actions { width: 100%; }
+  .ipq-actions .el-button { margin-left: 0; }
+  .ipq-pill { white-space: normal; }
+  .ipq-section { padding: 12px; }
+  .ipq-media-grid { grid-template-columns: minmax(0, 1fr); }
   .ipq-grid,
   .ipq-suitability-grid {
     grid-template-columns: 1fr;

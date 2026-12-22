@@ -53,7 +53,7 @@ type IPQualityBlacklistSummary struct {
 
 // IPQualitySummary provides high-level badges for quick scanning.
 type IPQualitySummary struct {
-	RiskLevel       string `json:"risk_level"` // low, medium, high, unknown
+	RiskLevel       string `json:"risk_level"` // low, medium, high, mixed, unknown
 	IPType          string `json:"ip_type,omitempty"`
 	Headline        string `json:"headline"`
 	UnlockedCount   int    `json:"unlocked_count"`
@@ -102,6 +102,7 @@ type IPQualityReport struct {
 	Mail               []IPQualityMailItem          `json:"mail,omitempty"`
 	Blacklist          IPQualityBlacklistSummary    `json:"blacklist"`
 	Summary            IPQualitySummary             `json:"summary"`
+	Alternate          *IPQualityReport             `json:"alternate,omitempty"`
 	RawJSON            json.RawMessage              `json:"raw_json,omitempty"`
 	RawOutput          string                       `json:"raw_output,omitempty"`
 }
@@ -153,7 +154,7 @@ if ! curl -fsSL --connect-timeout 15 --max-time 45 https://IP.Check.Place -o "$T
   exit 1
 fi
 
-STDOUT_TEXT=$(bash "$TMP_SCRIPT" -y -j %s -o "$TMP_JSON" </dev/null 2>&1 || true)
+STDOUT_TEXT=$(bash "$TMP_SCRIPT" -y -p -j %s -o "$TMP_JSON" </dev/null 2>&1 || true)
 
 echo "%s"
 if [ -s "$TMP_JSON" ]; then
@@ -195,45 +196,63 @@ func (s *RemoteDeployService) RunIPQualityCheck(ctx context.Context, config *Dep
 
 	checkedAt := time.Now()
 	report := ParseIPQualityOutput(normalizedMode, stdout, checkedAt, time.Since(startedAt).Milliseconds())
-	if len(report.RawJSON) == 0 && strings.TrimSpace(report.RawOutput) == "" {
-		return nil, fmt.Errorf("IPQuality 脚本未返回任何有效输出")
+	if len(report.RawJSON) == 0 {
+		return nil, fmt.Errorf("IPQuality 未返回有效报告，保留上次结果")
 	}
 	return report, nil
 }
 
 // ParseIPQualityOutput extracts and normalizes xykt/IPQuality JSON output.
 func ParseIPQualityOutput(mode, rawOutput string, checkedAt time.Time, durationMs int64) *IPQualityReport {
-	report := &IPQualityReport{
-		Mode:       NormalizeIPQualityMode(mode),
-		CheckedAt:  checkedAt,
-		DurationMs: durationMs,
-	}
-
-	payload := extractMarkedPayload(rawOutput)
-	jsonText := extractOutermostJSON(payload)
-	if jsonText == "" {
-		cleanedRaw := strings.TrimSpace(ansiEscapePattern.ReplaceAllString(payload, ""))
-		report.RawOutput = truncateString(cleanedRaw, 16000)
-		report.Summary = IPQualitySummary{
-			RiskLevel: "unknown",
-			Headline:  "已获取原始体检输出，暂未识别为标准 JSON 格式",
+	// Some script versions emit consecutive JSON objects, others an array.
+	// Keep each address family separate so one result cannot mask the other.
+	payload := strings.TrimSpace(ansiEscapePattern.ReplaceAllString(extractMarkedPayload(rawOutput), ""))
+	mode = NormalizeIPQualityMode(mode)
+	var first *IPQualityReport
+	for rest := payload; len(rest) > 0; {
+		start := strings.IndexByte(rest, '{')
+		if start < 0 {
+			break
 		}
-		return report
-	}
-
-	var root map[string]any
-	if err := json.Unmarshal([]byte(jsonText), &root); err != nil {
-		cleanedRaw := strings.TrimSpace(ansiEscapePattern.ReplaceAllString(payload, ""))
-		report.RawOutput = truncateString(cleanedRaw, 16000)
-		report.Summary = IPQualitySummary{
-			RiskLevel: "unknown",
-			Headline:  "已获取体检输出，JSON 解析降级为原始文本",
+		rest = rest[start:]
+		dec := json.NewDecoder(strings.NewReader(rest))
+		var root map[string]any
+		if dec.Decode(&root) != nil {
+			rest = rest[1:]
+			continue
 		}
-		return report
+		raw := rest[:dec.InputOffset()]
+		rest = rest[dec.InputOffset():]
+		r := parseIPQualityRecord(mode, root, raw, checkedAt, durationMs)
+		if !r.hasEvidence() {
+			continue
+		}
+		if mode != "dual" {
+			if r.IPVersion != "" && !strings.EqualFold(mode, r.IPVersion) {
+				continue
+			}
+			return r
+		}
+		if first == nil || (first.IPVersion == "" && r.IPVersion != "") {
+			first = r
+			continue
+		}
+		if r.IPVersion != "" && first.IPVersion != r.IPVersion {
+			if r.IPVersion == "IPv4" {
+				first, r = r, first
+			}
+			first.Alternate = r
+			break
+		}
 	}
+	if first != nil {
+		return first
+	}
+	return &IPQualityReport{Mode: mode, CheckedAt: checkedAt, DurationMs: durationMs, RawOutput: truncateString(payload, 16000), Summary: IPQualitySummary{RiskLevel: "unknown", Headline: "未识别到有效 IP 体检报告"}}
+}
 
-	report.RawJSON = json.RawMessage(jsonText)
-
+func parseIPQualityRecord(mode string, root map[string]any, jsonText string, checkedAt time.Time, durationMs int64) *IPQualityReport {
+	report := &IPQualityReport{Mode: mode, CheckedAt: checkedAt, DurationMs: durationMs, RawJSON: json.RawMessage(jsonText)}
 	if head := mapAt(root, "Head", "head"); head != nil {
 		report.ScriptVersion = stringAt(head, "Version", "version")
 		if report.IP == "" {
@@ -291,34 +310,45 @@ func ParseIPQualityOutput(mode, rawOutput string, checkedAt time.Time, durationM
 	}
 
 	if mailObj := mapAt(root, "Mail", "mail", "Email", "email"); mailObj != nil {
-		keys := sortedMapKeys(mailObj)
-		for _, k := range keys {
-			if strings.EqualFold(k, "DNSBlacklist") {
-				if blSub, ok := mailObj[k].(map[string]any); ok {
-					parseBlacklistMap(blSub, &report.Blacklist)
-				}
-				continue
-			}
-			if strings.EqualFold(k, "Port25") {
-				reachable, _ := parseMailStatus(mailObj[k])
-				report.Port25Open = &reachable
-				continue
-			}
-			reachable, status := parseMailStatus(mailObj[k])
-			report.Mail = append(report.Mail, IPQualityMailItem{
-				Provider:  k,
-				Reachable: reachable,
-				Status:    status,
-			})
-		}
+		parseIPQualityMail(report, mailObj)
 	}
 
 	if blObj := mapAt(root, "Blacklist", "blacklist"); blObj != nil {
 		parseBlacklistMap(blObj, &report.Blacklist)
 	}
 
-	report.Summary = buildIPQualitySummary(report)
+	report.refreshSummary()
 	return report
+}
+
+func parseIPQualityMail(report *IPQualityReport, mailObj map[string]any) {
+	keys := sortedMapKeys(mailObj)
+	for _, k := range keys {
+		if strings.EqualFold(k, "DNSBlacklist") {
+			if blSub, ok := mailObj[k].(map[string]any); ok {
+				parseBlacklistMap(blSub, &report.Blacklist)
+			}
+			continue
+		}
+		if strings.EqualFold(k, "Port25") {
+			reachable, status := parseMailStatus(mailObj[k])
+			switch strings.ToLower(status) {
+			case "false", "no", "failed", "fail", "closed", "blocked", "不可达", "关闭", "阻断":
+				report.Port25Open = &reachable
+			default:
+				if reachable {
+					report.Port25Open = &reachable
+				}
+			}
+			continue
+		}
+		reachable, status := parseMailStatus(mailObj[k])
+		report.Mail = append(report.Mail, IPQualityMailItem{
+			Provider:  k,
+			Reachable: reachable,
+			Status:    status,
+		})
+	}
 }
 
 func extractMarkedPayload(raw string) string {
@@ -333,32 +363,27 @@ func extractMarkedPayload(raw string) string {
 	return strings.TrimSpace(raw)
 }
 
-func extractOutermostJSON(text string) string {
-	cleaned := strings.TrimSpace(ansiEscapePattern.ReplaceAllString(text, ""))
-	if cleaned == "" {
-		return ""
-	}
-	// Fast path: single valid JSON object.
-	if start := strings.IndexByte(cleaned, '{'); start >= 0 {
-		if end := strings.LastIndexByte(cleaned, '}'); end > start {
-			candidate := strings.TrimSpace(cleaned[start : end+1])
-			if json.Valid([]byte(candidate)) {
-				return candidate
-			}
+func (r *IPQualityReport) hasEvidence() bool {
+	return r.IP != "" || r.ASN != "" || r.Country != "" || len(r.Media)+len(r.RiskScores)+len(r.Factors)+len(r.Mail) > 0 ||
+		r.Port25Open != nil || r.Blacklist.TotalChecked > 0 || r.Blacklist.ListedCount > 0
+}
+
+func (r *IPQualityReport) refreshSummary() {
+	// Masked addresses in earlier reports may have no explicit family.
+	switch strings.ToLower(r.IPVersion) {
+	case "4", "v4", "ipv4":
+		r.IPVersion = "IPv4"
+	case "6", "v6", "ipv6":
+		r.IPVersion = "IPv6"
+	default:
+		r.IPVersion = ""
+		if strings.Contains(r.IP, ":") {
+			r.IPVersion = "IPv6"
+		} else if strings.Count(r.IP, ".") == 3 {
+			r.IPVersion = "IPv4"
 		}
 	}
-	// Fallback: scan sequentially for the first complete JSON object (handles dual-stack multi-object output or trailing logs).
-	for i := 0; i < len(cleaned); i++ {
-		if cleaned[i] != '{' {
-			continue
-		}
-		dec := json.NewDecoder(strings.NewReader(cleaned[i:]))
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err == nil && len(raw) > 2 && raw[0] == '{' {
-			return string(raw)
-		}
-	}
-	return ""
+	r.Summary = buildIPQualitySummary(r)
 }
 
 func mapAt(m map[string]any, keys ...string) map[string]any {
@@ -540,7 +565,7 @@ func classifyRiskScore(raw string) string {
 	}
 
 	cleaned := strings.TrimSuffix(strings.TrimSpace(strings.Split(lower, "|")[0]), "%")
-	if num, err := strconv.ParseFloat(strings.TrimSpace(cleaned), 64); err == nil {
+	if num, err := strconv.ParseFloat(strings.TrimSpace(cleaned), 64); err == nil && num >= 0 && num <= 100 {
 		switch {
 		case num <= 25:
 			return "low"
@@ -575,10 +600,10 @@ func parseMediaItem(name string, raw any) IPQualityMediaItem {
 
 func classifyMediaStatus(status string) string {
 	lower := strings.ToLower(strings.TrimSpace(status))
-	if lower == "" || lower == "n/a" || lower == "-" {
+	if lower == "" || lower == "n/a" || lower == "-" || strings.Contains(lower, "unknown") || strings.Contains(lower, "timeout") || strings.Contains(lower, "检测失败") || strings.Contains(lower, "超时") || strings.Contains(lower, "未检测") {
 		return "unknown"
 	}
-	if strings.Contains(lower, "no") || strings.Contains(lower, "block") || strings.Contains(lower, "fail") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "禁止") || strings.Contains(lower, "失败") || strings.Contains(lower, "屏蔽") {
+	if lower == "no" || strings.HasPrefix(lower, "not available") || strings.HasPrefix(lower, "not unlock") || strings.Contains(lower, "not supported") || strings.Contains(lower, "未解锁") || strings.Contains(lower, "不可用") || strings.Contains(lower, "block") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "禁止") || strings.Contains(lower, "失败") || strings.Contains(lower, "屏蔽") {
 		return "blocked"
 	}
 	if strings.Contains(lower, "original") || strings.Contains(lower, "limit") || strings.Contains(lower, "仅") || strings.Contains(lower, "自制") || strings.Contains(lower, "web") {
@@ -600,7 +625,7 @@ func parseMailStatus(raw any) (bool, string) {
 	case string:
 		s := strings.TrimSpace(typed)
 		lower := strings.ToLower(s)
-		reachable := lower == "true" || lower == "yes" || lower == "ok" || lower == "pass" || strings.Contains(lower, "正常") || strings.Contains(lower, "可达")
+		reachable := lower == "true" || lower == "yes" || lower == "ok" || lower == "pass" || lower == "正常" || lower == "可达" || lower == "open"
 		return reachable, s
 	default:
 		s := stringifyAny(raw)
@@ -632,24 +657,25 @@ func buildIPQualitySummary(r *IPQualityReport) IPQualitySummary {
 			lowCount++
 		}
 	}
-	if r.Blacklist.ListedCount > 3 {
-		highCount++
-	} else if r.Blacklist.ListedCount > 0 {
-		medCount++
+	// DNSBL is reported under mail. Its count is not a web abuse score.
+	abuse := 0
+	for _, factor := range r.Factors {
+		if strings.EqualFold(factor.Key, "Abuser") {
+			abuse = factor.FlaggedCount
+		}
 	}
-
-	riskLevel := "unknown"
-	riskText := "风险未知"
+	riskLevel, riskText := "unknown", "IP 风控待评估"
 	switch {
+	case abuse >= 2:
+		riskLevel, riskText = "high", "多库标记滥用"
+	case highCount > 0 && lowCount > 0:
+		riskLevel, riskText = "mixed", "风控评分分歧"
 	case highCount > 0:
-		riskLevel = "high"
-		riskText = "高风险"
-	case medCount > 0:
-		riskLevel = "medium"
-		riskText = "中等风险"
-	case lowCount > 0 || (r.Blacklist.TotalChecked > 0 && r.Blacklist.ListedCount == 0):
-		riskLevel = "low"
-		riskText = "低风险"
+		riskLevel, riskText = "high", "风控评分偏高"
+	case medCount > 0 || abuse > 0:
+		riskLevel, riskText = "medium", "风控需关注"
+	case lowCount > 0:
+		riskLevel, riskText = "low", "风控评分较低"
 	}
 
 	unlocked := 0
@@ -659,6 +685,9 @@ func buildIPQualitySummary(r *IPQualityReport) IPQualitySummary {
 		}
 	}
 
+	if r.IPVersion != "" {
+		riskText = r.IPVersion + " " + riskText
+	}
 	parts := []string{riskText}
 	if r.IPType != "" {
 		parts = append(parts, r.IPType)
@@ -670,7 +699,9 @@ func buildIPQualitySummary(r *IPQualityReport) IPQualitySummary {
 		parts = append(parts, fmt.Sprintf("流媒体/AI 解锁 %d/%d", unlocked, len(r.Media)))
 	}
 	if r.Blacklist.TotalChecked > 0 {
-		parts = append(parts, fmt.Sprintf("黑名单命中 %d/%d", r.Blacklist.ListedCount, r.Blacklist.TotalChecked))
+		parts = append(parts, fmt.Sprintf("邮件 DNSBL %d/%d", r.Blacklist.ListedCount, r.Blacklist.TotalChecked))
+	} else if r.Blacklist.ListedCount > 0 {
+		parts = append(parts, fmt.Sprintf("邮件 DNSBL 命中 %d", r.Blacklist.ListedCount))
 	}
 
 	return IPQualitySummary{
@@ -758,26 +789,57 @@ func parseFactorMap(factorObj map[string]any) ([]IPQualityFactorItem, *IPQuality
 	return factors, consistency
 }
 
-// ExtractIPQualitySummary parses only the compact summary from a persisted report JSON string.
-func ExtractIPQualitySummary(rawReport string) *IPQualitySummary {
-	rawReport = strings.TrimSpace(rawReport)
-	if rawReport == "" {
+// ReadIPQualityReport updates derived fields for cached reports without rewriting the source data.
+func ReadIPQualityReport(raw string) *IPQualityReport {
+	var r IPQualityReport
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &r) != nil {
 		return nil
 	}
-	var parsed struct {
-		IPType  string           `json:"ip_type"`
-		Summary IPQualitySummary `json:"summary"`
+	for _, item := range []*IPQualityReport{r.Alternate, &r} {
+		if item == nil {
+			continue
+		}
+		if !item.hasEvidence() {
+			continue
+		}
+		if len(item.RawJSON) > 0 {
+			var root map[string]any
+			if json.Unmarshal(item.RawJSON, &root) == nil {
+				if mail := mapAt(root, "Mail", "mail", "Email", "email"); mail != nil {
+					item.Port25Open = nil
+					item.Mail = nil
+					item.Blacklist.ListedSources = nil
+					parseIPQualityMail(item, mail)
+					if bl := mapAt(root, "Blacklist", "blacklist"); bl != nil {
+						parseBlacklistMap(bl, &item.Blacklist)
+					}
+				}
+			}
+		}
+		for i := range item.Media {
+			item.Media[i].Level = classifyMediaStatus(item.Media[i].Status)
+		}
+		item.refreshSummary()
 	}
-	if err := json.Unmarshal([]byte(rawReport), &parsed); err != nil {
+	if r.Summary.Headline == "" && r.Summary.RiskLevel == "" {
 		return nil
 	}
-	if parsed.Summary.Headline == "" && parsed.Summary.RiskLevel == "" {
+	return &r
+}
+
+func ExtractIPQualitySummary(raw string) *IPQualitySummary {
+	r := ReadIPQualityReport(raw)
+	if r == nil {
 		return nil
 	}
-	if parsed.Summary.IPType == "" {
-		parsed.Summary.IPType = parsed.IPType
+	summary := r.Summary
+	if alt := r.Alternate; alt != nil {
+		summary.Headline += " / " + alt.Summary.Headline
+		if summary.RiskLevel != alt.Summary.RiskLevel {
+			summary.RiskLevel = "mixed"
+		}
 	}
-	return &parsed.Summary
+	return &summary
 }
 
 func truncateString(s string, max int) string {

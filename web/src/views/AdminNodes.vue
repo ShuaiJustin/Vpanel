@@ -2524,7 +2524,7 @@ onUnmounted(() => {
   color: #047857;
 }
 
-.node-quality-pill.is-medium {
+.node-quality-pill:is(.is-medium, .is-mixed) {
   background: rgba(245, 158, 11, 0.14);
   color: #b45309;
 }
@@ -2539,17 +2539,17 @@ onUnmounted(() => {
   color: var(--el-text-color-secondary);
 }
 
-:global(html.dark) .node-quality-pill.is-low {
+html.dark .node-quality-pill.is-low {
   background: rgba(16, 185, 129, 0.2);
   color: #6ee7b7;
 }
 
-:global(html.dark) .node-quality-pill.is-medium {
+html.dark .node-quality-pill:is(.is-medium, .is-mixed) {
   background: rgba(245, 158, 11, 0.2);
   color: #fcd34d;
 }
 
-:global(html.dark) .node-quality-pill.is-high {
+html.dark .node-quality-pill.is-high {
   background: rgba(239, 68, 68, 0.2);
   color: #fca5a5;
 }

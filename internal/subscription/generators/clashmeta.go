@@ -54,6 +54,7 @@ func (g *ClashMetaGenerator) Generate(proxies []*repository.Proxy, options *Gene
 	}
 
 	var proxyNames []string
+	var fallbackFirst string
 
 	// Keep the original VLESS entries below as fallback, with the same names and domains.
 	for _, p := range proxies {
@@ -91,6 +92,17 @@ func (g *ClashMetaGenerator) Generate(proxies []*repository.Proxy, options *Gene
 			clashProxy, err = g.generateVMessProxy(info)
 		case ProtocolVLESS:
 			clashProxy, err = g.generateVLESSProxy(info)
+			if err == nil && info.Server != "" {
+				if fallbackFirst == "" && strings.EqualFold(info.Server, options.FallbackFirst) {
+					fallbackFirst = info.Name
+				}
+				for _, host := range options.PreferIPv6 {
+					if strings.EqualFold(host, info.Server) {
+						clashProxy["ip-version"] = "ipv6-prefer"
+						break
+					}
+				}
+			}
 		case ProtocolTrojan:
 			clashProxy, err = g.generateTrojanProxy(info)
 		case ProtocolShadowsocks, ProtocolSS:
@@ -110,6 +122,21 @@ func (g *ClashMetaGenerator) Generate(proxies []*repository.Proxy, options *Gene
 	// Add proxy groups if enabled
 	if options.IncludeProxyGroups && len(proxyNames) > 0 {
 		config.ProxyGroups = g.generateProxyGroups(proxyNames, options)
+		if fallbackFirst != "" && len(g.routes) == 0 {
+			for i, group := range config.ProxyGroups {
+				if group.Type != "fallback" {
+					continue
+				}
+				// Copy the slice so the manual list and URL-test group retain their order.
+				names := []string{fallbackFirst}
+				for _, name := range group.Proxies {
+					if name != fallbackFirst {
+						names = append(names, name)
+					}
+				}
+				config.ProxyGroups[i].Proxies = names
+			}
+		}
 		config.Rules = g.generateRules(options)
 	}
 

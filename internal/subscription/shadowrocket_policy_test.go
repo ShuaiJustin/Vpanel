@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	yamlv3 "gopkg.in/yaml.v3"
+	"v/internal/config"
 	"v/internal/database/repository"
 )
 
@@ -101,5 +103,27 @@ func TestShadowrocketVLESSOnlyScopedToAccountAndFormat(t *testing.T) {
 	}
 	require.Contains(t, yaml, "type: fallback")
 	require.Contains(t, yaml, "type: url-test")
+	s.WithClashRoutes(map[int64]config.ClashRoutePolicy{alice: {FallbackFirst: "two.example.org", PreferIPv6: []string{"three.example.org"}}})
+	var got, expected map[string]any
+	require.NoError(t, yamlv3.Unmarshal([]byte(yaml), &expected))
+	require.NoError(t, yamlv3.Unmarshal([]byte(generate(alice, FormatClashMeta, nil)), &got))
+	proxies := expected["proxies"].([]any)
+	for _, proxy := range proxies {
+		p := proxy.(map[string]any)
+		if p["server"] == "three.example.org" {
+			p["ip-version"] = "ipv6-prefer"
+		}
+	}
+	for _, g := range expected["proxy-groups"].([]any) {
+		group := g.(map[string]any)
+		if group["type"] == "fallback" {
+			order := group["proxies"].([]any)
+			order[0], order[1] = order[1], order[0]
+		}
+	}
+	require.Equal(t, expected, got)
+	require.Equal(t, yaml, generate(alice, FormatClashMeta, phone))
+	require.Equal(t, yaml, generate(alice, FormatClashMeta, &ContentOptions{Protocols: []string{"vless"}}))
+	require.Equal(t, desktop, generate(bob, FormatClashMeta, nil))
 	require.Equal(t, want, generate(alice, FormatShadowrocket, nil))
 }
