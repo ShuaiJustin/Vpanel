@@ -401,11 +401,12 @@ type Repositories struct {
 	Pause           PauseRepository
 	GiftCard        GiftCardRepository
 	// Multi-Server Management repositories
-	Node               NodeRepository
-	NodeGroup          NodeGroupRepository
-	HealthCheck        HealthCheckRepository
-	UserNodeAssignment UserNodeAssignmentRepository
-	NodeTraffic        NodeTrafficRepository
+	Node                   NodeRepository
+	NodeGroup              NodeGroupRepository
+	HealthCheck            HealthCheckRepository
+	NodeNetworkMeasurement NodeNetworkMeasurementRepository
+	UserNodeAssignment     UserNodeAssignmentRepository
+	NodeTraffic            NodeTrafficRepository
 }
 
 // DB returns the underlying database connection.
@@ -445,12 +446,13 @@ func NewRepositories(db *gorm.DB) *Repositories {
 		Pause:           NewPauseRepository(db),
 		GiftCard:        NewGiftCardRepository(db),
 		// Multi-Server Management repositories
-		Node:                  NewNodeRepository(db),
-		NodeGroup:             NewNodeGroupRepository(db),
-		HealthCheck:           NewHealthCheckRepository(db),
-		UserNodeAssignment:    NewUserNodeAssignmentRepository(db),
-		NodeTraffic:           NewNodeTrafficRepository(db),
-		Certificate:           NewCertificateRepository(db),
-		CertificateDeployment: NewCertificateDeploymentRepository(db),
+		Node:                   NewNodeRepository(db),
+		NodeGroup:              NewNodeGroupRepository(db),
+		HealthCheck:            NewHealthCheckRepository(db),
+		NodeNetworkMeasurement: NewNodeNetworkMeasurementRepository(db),
+		UserNodeAssignment:     NewUserNodeAssignmentRepository(db),
+		NodeTraffic:            NewNodeTrafficRepository(db),
+		Certificate:            NewCertificateRepository(db),
+		CertificateDeployment:  NewCertificateDeploymentRepository(db),
 	}
 }

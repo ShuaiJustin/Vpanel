@@ -496,6 +496,7 @@ func (r *Router) Setup() {
 	nodeIPMonitorHandler := handlers.NewNodeIPMonitorHandler(r.repos.Node, nodeDeployService, geoService, r.logger).
 		WithUserRepository(r.repos.User).
 		WithAuditService(auditSvc)
+	nodeNetworkQualityHandler := handlers.NewNodeNetworkQualityHandler(r.repos.Node, r.repos.NodeNetworkMeasurement, nodeDeployService, r.logger)
 	agentDownloadHandler := handlers.NewAgentDownloadHandler(r.logger)
 	if r.nodeHealthChecker != nil {
 		r.nodeHealthChecker.SetOnStatusChange(func(nodeID int64, oldStatus, newStatus string) {
@@ -1033,6 +1034,9 @@ func (r *Router) Setup() {
 				adminNodes.POST("/:id/network-optimization/rollback", authMiddleware.RequirePermission("system:write"), nodeNetworkOptimizationHandler.Rollback)
 				adminNodes.GET("/:id/ip-quality", authMiddleware.RequirePermission("system:read"), nodeIPQualityHandler.Get)
 				adminNodes.POST("/:id/ip-quality/run", authMiddleware.RequirePermission("system:write"), nodeIPQualityHandler.Run)
+				adminNodes.GET("/:id/network-quality/latest", authMiddleware.RequirePermission("system:read"), nodeNetworkQualityHandler.Latest)
+				adminNodes.GET("/:id/network-quality/history", authMiddleware.RequirePermission("system:read"), nodeNetworkQualityHandler.History)
+				adminNodes.POST("/:id/network-quality/run", authMiddleware.RequirePermission("system:write"), nodeNetworkQualityHandler.Run)
 				adminNodes.GET("/:id/ip-monitor/status", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetStatus)
 				adminNodes.GET("/:id/ip-monitor/live", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetLive)
 				adminNodes.GET("/:id/ip-monitor/day", authMiddleware.RequirePermission("system:read"), nodeIPMonitorHandler.GetDay)

@@ -231,6 +231,7 @@ func AllModels() []any {
 		&repository.NodeGroup{},
 		&repository.NodeGroupMember{},
 		&repository.HealthCheck{},
+		&repository.NodeNetworkMeasurement{},
 		&repository.UserNodeAssignment{},
 		&repository.NodeTraffic{},
 		// Certificate Management models

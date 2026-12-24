@@ -187,6 +187,11 @@ export const nodesApi = {
    */
   getClusterHealth: () => api.get("/admin/nodes/cluster-health"),
 
+  /** Read-only network quality diagnostics and history. */
+  getNetworkQualityLatest: (id) => api.get(`/admin/nodes/${id}/network-quality/latest`),
+  getNetworkQualityHistory: (id, params) => api.get(`/admin/nodes/${id}/network-quality/history`, { params }),
+  runNetworkQuality: (id, data = {}) => api.post(`/admin/nodes/${id}/network-quality/run`, data, { silent: true, timeout: 120000 }),
+
   /**
    * 远程部署 Agent
    * @param {number|string} id - 节点 ID

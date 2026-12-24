@@ -574,6 +574,77 @@
         />
 
         <el-card
+          v-if="activeWorkspace === 'quality'"
+          shadow="never"
+          class="info-card"
+        >
+          <template #header>
+            <PageSectionHeader
+              title="网络质量监控"
+              subtitle="只读探测节点出口的 IPv4/IPv6 延迟、丢包、MTU、BGP 路径和测速"
+            >
+              <el-tag size="small" type="info">不改变订阅和协议</el-tag>
+            </PageSectionHeader>
+          </template>
+          <el-alert
+            v-if="networkQualityMeasurement?.message"
+            :type="networkQualityMeasurement.status === 'success' ? 'success' : 'warning'"
+            :closable="false"
+            show-icon
+            class="optimization-error"
+          >
+            {{ networkQualityMeasurement.message }}
+          </el-alert>
+          <div v-if="networkQualityMeasurement" class="quality-grid">
+            <div v-for="item in networkQualityItems" :key="item.label" class="optimization-state-item">
+              <span class="optimization-state-label">{{ item.label }}</span>
+              <strong>{{ item.value }}</strong>
+            </div>
+          </div>
+          <el-empty v-else description="尚未进行网络质量探测" :image-size="56" />
+          <div class="core-actions">
+            <el-input-number
+              v-model="networkQualityAtlasMeasurementId"
+              :min="0"
+              :step="1"
+              controls-position="right"
+              placeholder="可选 RIPE Atlas 测量 ID"
+              class="quality-atlas-input"
+            />
+            <el-button :loading="networkQualityAction" type="primary" @click="runNetworkQualityCheck">
+              开始只读探测
+            </el-button>
+            <el-button :loading="networkQualityHistoryLoading" @click="loadNetworkQualityHistory">
+              刷新历史
+            </el-button>
+          </div>
+          <div v-if="networkQualityHistory.length" class="quality-history">
+            <div class="quality-history__title">最近 {{ networkQualityHistory.length }} 次探测</div>
+            <el-table :data="networkQualityHistory" size="small" stripe>
+              <el-table-column prop="checked_at" label="时间" min-width="160" />
+              <el-table-column label="状态" width="90"><template #default="scope">{{ formatQualityStatus(scope.row.status) }}</template></el-table-column>
+              <el-table-column label="IPv4 延迟" width="110"><template #default="scope">{{ formatQualityMs(scope.row.ipv4_latency_ms) }}</template></el-table-column>
+              <el-table-column label="IPv4 丢包" width="100"><template #default="scope">{{ formatQualityPercent(scope.row.ipv4_loss_percent) }}</template></el-table-column>
+              <el-table-column label="IPv6 延迟" width="110"><template #default="scope">{{ formatQualityMs(scope.row.ipv6_latency_ms) }}</template></el-table-column>
+              <el-table-column label="单连接" width="100"><template #default="scope">{{ formatQualityMbps(scope.row.single_stream_mbps) }}</template></el-table-column>
+            </el-table>
+          </div>
+          <el-collapse v-if="networkQualityMeasurement?.bgp_path || networkQualityMeasurement?.atlas_summary" class="quality-details">
+            <el-collapse-item name="network-quality-details" title="查看 BGP 路径与 RIPE Atlas 摘要">
+              <div v-if="networkQualityMeasurement?.bgp_path" class="quality-detail-block">
+                <div class="quality-detail-label">BGP 路径（RIPEstat）</div>
+                <pre>{{ formatQualityJson(networkQualityMeasurement.bgp_path) }}</pre>
+              </div>
+              <div v-if="networkQualityMeasurement?.atlas_summary" class="quality-detail-block">
+                <div class="quality-detail-label">RIPE Atlas 摘要</div>
+                <pre>{{ formatQualityJson(networkQualityMeasurement.atlas_summary) }}</pre>
+              </div>
+            </el-collapse-item>
+          </el-collapse>
+          <div class="core-tip">BGP 路径读取 RIPEstat 公共数据。RIPE Atlas 可填入已有公开测量 ID，查询失败只记录原因，不改变节点健康状态。</div>
+        </el-card>
+
+        <el-card
           v-if="activeWorkspace === 'events'"
           shadow="never"
           class="info-card"
@@ -837,6 +908,11 @@ const networkLogPanels = ref([])
 const networkOptimizationLogs = ref('')
 const networkOptimizationState = ref(null)
 const networkOptimizationError = ref(null)
+const networkQualityMeasurement = ref(null)
+const networkQualityHistory = ref([])
+const networkQualityAction = ref(false)
+const networkQualityHistoryLoading = ref(false)
+const networkQualityAtlasMeasurementId = ref(0)
 const savingSSHConfig = ref(false)
 const networkOptimizationMeta = ref({
   has_saved_settings: false,
@@ -909,6 +985,7 @@ const workspaceOptions = Object.freeze([
   { value: 'core', label: '内核管理' },
   { value: 'network', label: '网络优化' },
   { value: 'ip_quality', label: 'IP 质量体检' },
+  { value: 'quality', label: '网络质量' },
   { value: 'events', label: '操作记录' }
 ])
 const networkDialogWidth = computed(() => (isMobile.value ? 'calc(100vw - 24px)' : '720px'))
@@ -917,6 +994,7 @@ const activeWorkspaceDescription = computed(() => {
     core: '集中处理 Xray 状态、进程控制与配置同步，避免在详情页分散操作。',
     network: '先在这里整理草稿，再决定检测、应用或回滚网络优化策略。',
     ip_quality: '通过 SSH 运行 xykt/IPQuality 检测节点出口 IP 归属、风控评分、流媒体与 AI 解锁状态。',
+    quality: '只读采集延迟、丢包、MTU、出口测速与路由摘要，不修改节点配置。',
     events: '查看节点最近的恢复、同步和自动调度记录，便于回溯变更。'
   }
   return descriptions[activeWorkspace.value] || descriptions.core
@@ -1055,6 +1133,35 @@ const congestionControlOptions = computed(() => {
   return [
     { label: '不设置', value: '' },
     ...unique.map((value) => ({ label: value, value }))
+  ]
+})
+
+const formatQualityMs = (value) => Number(value) > 0 ? `${Math.round(Number(value))} ms` : '-'
+const formatQualityPercent = (value) => Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)}%` : '-'
+const formatQualityMbps = (value) => Number(value) > 0 ? `${Number(value).toFixed(2)} Mbps` : '-'
+const formatQualityJson = (value) => {
+  if (!value) return '-'
+  try {
+    return JSON.stringify(typeof value === 'string' ? JSON.parse(value) : value, null, 2)
+  } catch {
+    return String(value)
+  }
+}
+const formatQualityStatus = (value) => ({ success: '成功', partial: '部分完成', failed: '失败' }[value] || value || '-')
+const networkQualityItems = computed(() => {
+  const row = networkQualityMeasurement.value
+  if (!row) return []
+  return [
+    { label: 'IPv4 延迟', value: formatQualityMs(row.ipv4_latency_ms) },
+    { label: 'IPv4 丢包', value: formatQualityPercent(row.ipv4_loss_percent) },
+    { label: 'IPv6 延迟', value: formatQualityMs(row.ipv6_latency_ms) },
+    { label: 'IPv6 丢包', value: formatQualityPercent(row.ipv6_loss_percent) },
+    { label: 'IPv4 MTU', value: row.mtu_v4 || '-' },
+    { label: 'IPv6 MTU', value: row.mtu_v6 || '-' },
+    { label: '单连接出口速度', value: formatQualityMbps(row.single_stream_mbps) },
+    { label: '并发出口速度', value: formatQualityMbps(row.multi_stream_mbps) },
+    { label: '数据来源', value: row.source || '-' },
+    { label: '状态', value: formatQualityStatus(row.status) }
   ]
 })
 
@@ -1229,6 +1336,43 @@ const fetchNetworkOptimizationProfile = async ({ refreshSSHOnly = false } = {}) 
     if (isCurrent()) {
       setNetworkOptimizationError('读取配置失败', error, '获取网络优化配置失败')
     }
+  }
+}
+
+const loadNetworkQualityHistory = async () => {
+  if (!node.value) return
+  networkQualityHistoryLoading.value = true
+  try {
+    const [latest, history] = await Promise.all([
+      nodesApi.getNetworkQualityLatest(node.value.id),
+      nodesApi.getNetworkQualityHistory(node.value.id, { limit: 24 })
+    ])
+    networkQualityMeasurement.value = latest?.measurement || null
+    networkQualityHistory.value = history?.measurements || []
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error) || '读取网络质量历史失败')
+  } finally {
+    networkQualityHistoryLoading.value = false
+  }
+}
+
+const runNetworkQualityCheck = async () => {
+  if (!node.value || !validateNetworkOptimizationSSH()) return
+  networkQualityAction.value = true
+  try {
+    const response = await nodesApi.runNetworkQuality(node.value.id, {
+      ssh: getNetworkOptimizationSSHPayload(),
+      atlas_measurement_id: Number(networkQualityAtlasMeasurementId.value) || 0
+    })
+    networkQualityMeasurement.value = response?.measurement || null
+    ElMessage.success('网络质量只读探测完成')
+    await loadNetworkQualityHistory()
+  } catch (error) {
+    const row = error?.response?.data?.measurement
+    if (row) networkQualityMeasurement.value = row
+    ElMessage.error(extractErrorMessage(error) || '网络质量探测失败')
+  } finally {
+    networkQualityAction.value = false
   }
 }
 
@@ -1714,6 +1858,9 @@ watch(
     networkOptimizationMeta.value.saved_settings = {}
     networkOptimizationMeta.value.ssh_defaults = {}
     networkOptimizationMeta.value.backup_path = ''
+    networkQualityMeasurement.value = null
+    networkQualityHistory.value = []
+    networkQualityAtlasMeasurementId.value = 0
     sshForm.host = ''
     sshForm.port = 0
     sshForm.username = 'root'
@@ -1753,6 +1900,8 @@ watch([commandPending, () => node.value?.id], ([pending, nodeID], _, onCleanup) 
 watch(activeWorkspace, async (value) => {
   if (value === 'network') {
     await maybeAutoInspectNetwork()
+  } else if (value === 'quality') {
+    await loadNetworkQualityHistory()
   }
 })
 </script>
@@ -1881,6 +2030,53 @@ watch(activeWorkspace, async (value) => {
 
 .info-card {
   margin-bottom: 18px;
+}
+
+.quality-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.quality-atlas-input {
+  width: 220px;
+}
+
+.quality-history {
+  margin-top: 18px;
+  overflow-x: auto;
+}
+
+.quality-history__title {
+  margin-bottom: 8px;
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.quality-details {
+  margin-top: 16px;
+}
+
+.quality-detail-block + .quality-detail-block {
+  margin-top: 14px;
+}
+
+.quality-detail-label {
+  margin-bottom: 6px;
+  color: var(--el-text-color-secondary);
+  font-weight: 600;
+}
+
+.quality-detail-block pre {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .status-item {
