@@ -1,6 +1,7 @@
 package node
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -31,5 +32,13 @@ func TestParseQualityMetrics(t *testing.T) {
 	}
 	if got := parseQualityFloat("not-a-number"); got != 0 {
 		t.Fatalf("invalid float should be zero, got %v", got)
+	}
+}
+
+func TestNetworkQualityProbeScriptHasValidShellSyntax(t *testing.T) {
+	cmd := exec.Command("sh", "-n")
+	cmd.Stdin = strings.NewReader(networkQualityProbeScriptForHost("2001:db8::1"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("probe shell syntax invalid: %v\n%s", err, output)
 	}
 }
