@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -33,6 +34,60 @@ import (
 	"v/internal/notification"
 	apperrors "v/pkg/errors"
 )
+
+const (
+	// acmeOperationTimeout leaves enough room for DNS-01 propagation and the
+	// CA validation round trip. The previous 15-minute limit killed acme.sh
+	// while it was still checking TXT records.
+	acmeOperationTimeout = 25 * time.Minute
+	// acme.sh's --dnssleep skips its unreliable public DoH polling and waits for
+	// a bounded propagation window after the DNS API has written the TXT record.
+	dnsPropagationWaitSeconds = 300
+)
+
+// RenewalTimeout is shared by the scheduler and HTTP-triggered renewals so a
+// manual retry cannot use a shorter deadline than automatic renewal.
+func RenewalTimeout() time.Duration { return acmeOperationTimeout }
+
+type acmeCommandError struct {
+	action   string
+	err      error
+	output   string
+	timedOut bool
+}
+
+func (e *acmeCommandError) Error() string {
+	if e == nil {
+		return ""
+	}
+	message := fmt.Sprintf("%s failed: %v", e.action, e.err)
+	if e.timedOut {
+		message = fmt.Sprintf("%s timed out: %v", e.action, e.err)
+	}
+	if output := strings.TrimSpace(e.output); output != "" {
+		message += "; output: " + tailText(output, 1600)
+	}
+	return message
+}
+
+func (e *acmeCommandError) Unwrap() error { return e.err }
+
+func tailText(value string, max int) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= max {
+		return value
+	}
+	return "..." + value[len(value)-max:]
+}
+
+func wrapAcmeCommandError(ctx context.Context, action string, err error, output []byte) error {
+	return &acmeCommandError{
+		action:   action,
+		err:      err,
+		output:   string(output),
+		timedOut: stderrors.Is(ctx.Err(), context.DeadlineExceeded),
+	}
+}
 
 // Input validation patterns
 var (
@@ -715,7 +770,7 @@ func (s *Service) Apply(ctx context.Context, req *ApplyRequest) (*repository.Cer
 	// request 的 context，handler 返回 202 后立即被 cancel，acme.sh 还没来得
 	// 及跑就因 "context canceled" 失败（出现在每次 retry 的几毫秒内）。
 	go func() {
-		applyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		applyCtx, cancel := context.WithTimeout(context.Background(), RenewalTimeout())
 		defer cancel()
 
 		if err := s.ensureAcmeInstalled(applyCtx, req.Email); err != nil {
@@ -1076,10 +1131,30 @@ func (s *Service) parseAcmeError(err error) string {
 
 	errMsg := err.Error()
 	errMsgLower := strings.ToLower(errMsg)
+	var commandErr *acmeCommandError
+	if stderrors.As(err, &commandErr) && commandErr.timedOut {
+		return "DNS-01 验证超时：TXT 传播或 ACME 校验超过 25 分钟，已终止本次续期。请检查权威 DNS/Cloudflare 记录与服务器出站 DNS 连接"
+	}
+	if stderrors.Is(err, context.DeadlineExceeded) || strings.Contains(errMsgLower, "timed out") {
+		return "ACME/DNS 验证超时，请检查权威 DNS 传播和服务器网络连接"
+	}
+	if strings.Contains(errMsgLower, "signal: killed") {
+		return "ACME 进程被系统终止，未确认是 DNS 超时。请检查 OOM、容器限制或外部进程管理器日志"
+	}
+	if strings.Contains(errMsgLower, "curl error 35") {
+		return "DNS 验证连接失败（TLS/DoH），已避免继续使用不稳定的公共 DoH 检查"
+	}
+	if strings.Contains(errMsgLower, "curl error 28") {
+		return "DNS 验证查询超时，已避免继续使用不稳定的公共 DoH 检查"
+	}
+	if strings.Contains(errMsgLower, "curl error 56") {
+		return "DNS 验证连接中断，已避免继续使用不稳定的公共 DoH 检查"
+	}
 
 	// 常见错误模式匹配
 	patterns := map[string]string{
-		"timeout":                              "申请超时，请检查网络连接",
+		"timeout":                              "ACME/DNS 验证超时，请检查权威 DNS 传播和服务器网络连接",
+		"not valid yet":                        "DNS TXT 尚未完成传播，请检查 Cloudflare 权威 DNS 记录和服务器 DNS 出站连接",
 		"acme.sh 安装失败":                         "acme.sh 自动安装失败，请检查服务器网络、HOME 目录权限或手动预装后重试",
 		"下载安装脚本失败":                             "acme.sh 安装脚本下载失败，请检查服务器是否可访问 https://get.acme.sh",
 		"安装完成但无法找到 acme.sh":                    "acme.sh 安装后未找到可执行文件，请检查 HOME 目录权限或手动安装",
@@ -1313,7 +1388,7 @@ func (s *Service) issueWithAcme(ctx context.Context, req *ApplyRequest, cert *re
 		if req.DNSProvider == "" {
 			return fmt.Errorf("DNS 验证需要指定 DNS 提供商")
 		}
-		args = append(args, "--dns", req.DNSProvider)
+		args = append(args, "--dns", req.DNSProvider, "--dnssleep", strconv.Itoa(dnsPropagationWaitSeconds))
 	} else {
 		// HTTP 验证
 		if req.Webroot == "" {
@@ -1346,11 +1421,11 @@ func (s *Service) issueWithAcme(ctx context.Context, req *ApplyRequest, cert *re
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		commandErr := wrapAcmeCommandError(ctx, "证书申请", err, output)
 		s.logger.Error("证书申请失败",
 			logger.F("domain", req.Domain),
-			logger.F("error", err.Error()),
-			logger.F("output", string(output)))
-		return fmt.Errorf("证书申请失败: %s", s.parseAcmeError(fmt.Errorf("%s", string(output))))
+			logger.F("error", commandErr.Error()))
+		return fmt.Errorf("证书申请失败: %s", s.parseAcmeError(commandErr))
 	}
 
 	s.logger.Info("证书申请成功", logger.F("domain", req.Domain))
@@ -1370,10 +1445,10 @@ func (s *Service) issueWithAcme(ctx context.Context, req *ApplyRequest, cert *re
 
 	cmd = exec.CommandContext(ctx, acmePath, installArgs...)
 	if output, err := cmd.CombinedOutput(); err != nil {
+		commandErr := wrapAcmeCommandError(ctx, "安装证书", err, output)
 		s.logger.Error("安装证书失败",
-			logger.F("error", err.Error()),
-			logger.F("output", string(output)))
-		return fmt.Errorf("安装证书失败: %w", err)
+			logger.F("error", commandErr.Error()))
+		return commandErr
 	}
 
 	if err := os.Chmod(certFile, 0644); err != nil {
@@ -1529,12 +1604,13 @@ func (s *Service) Renew(ctx context.Context, id int64) (renewErr error) {
 		"-d", cert.Domain,
 		"--ecc",
 		"--force",
+		"--dnssleep", strconv.Itoa(dnsPropagationWaitSeconds),
 	}
 
 	cmd := exec.CommandContext(ctx, acmePath, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("续期失败: %s, output: %s", err.Error(), string(output))
+		return wrapAcmeCommandError(ctx, "证书续期", err, output)
 	}
 
 	certFile, keyFile, err := s.certificateStoragePaths(cert.Domain)
@@ -1552,7 +1628,7 @@ func (s *Service) Renew(ctx context.Context, id int64) (renewErr error) {
 
 	cmd = exec.CommandContext(ctx, acmePath, installArgs...)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("安装证书失败: %s, output: %s", err.Error(), string(output))
+		return wrapAcmeCommandError(ctx, "安装续期证书", err, output)
 	}
 
 	certData, err := os.ReadFile(certFile)
@@ -1919,7 +1995,7 @@ func (s *Service) checkAndRenewCertificates() {
 			logger.F("domain", cert.Domain),
 			logger.F("days_left", daysLeft))
 
-		renewCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		renewCtx, cancel := context.WithTimeout(ctx, RenewalTimeout())
 		renewErr := s.Renew(renewCtx, cert.ID)
 		cancel()
 		if err := renewErr; err != nil {

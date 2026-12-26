@@ -729,7 +729,7 @@ func (h *CertificateHandler) Renew(c *gin.Context) {
 	go func(certID int64, domain string) {
 		defer h.finishRenewal(certID)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), certificate.RenewalTimeout())
 		defer cancel()
 
 		if err := h.certSvc.Renew(ctx, certID); err != nil {

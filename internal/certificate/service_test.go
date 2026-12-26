@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"strings"
@@ -141,6 +142,25 @@ func TestWithAutoRenewConfig(t *testing.T) {
 
 	require.Equal(t, 2*time.Hour, svc.checkInterval)
 	require.Equal(t, 14*24*time.Hour, svc.renewThreshold)
+}
+
+func TestRenewalTimeoutAndDnsPropagationDefaults(t *testing.T) {
+	require.Equal(t, 25*time.Minute, RenewalTimeout())
+	require.Equal(t, 300, dnsPropagationWaitSeconds)
+}
+
+func TestParseAcmeErrorClassifiesTimeoutAndDnsPropagation(t *testing.T) {
+	svc, _, _ := newTestCertificateService(t)
+
+	timeout := svc.parseAcmeError(&acmeCommandError{action: "证书续期", err: os.ErrProcessDone, timedOut: true})
+	require.Contains(t, timeout, "DNS-01 验证超时")
+	require.Contains(t, svc.parseAcmeError(fmt.Errorf("signal: killed")), "系统终止")
+
+	propagation := svc.parseAcmeError(fmt.Errorf("acme output: Not valid yet; curl error 28"))
+	require.Contains(t, propagation, "DNS 验证查询超时")
+
+	ari := svc.parseAcmeError(fmt.Errorf("ARI 'replaces' rejected by CA, retrying newOrder without 'replaces'"))
+	require.Contains(t, ari, "ARI 'replaces' rejected")
 }
 
 func TestRenewalLockPreventsConcurrentWorkForSameCertificate(t *testing.T) {
